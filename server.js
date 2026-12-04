@@ -78,6 +78,13 @@ const qurbanRoutes =
 const kanjiRoutes =
     require("./routes/kanjiRoutes");
 
+const mealRoutes =
+    require("./routes/mealRoutes");
+
+const {
+    startMealReminderScheduler,
+} = require("./services/mealScheduler");
+
 // =====================================================
 // NASHA ROUTES
 // =====================================================
@@ -386,6 +393,15 @@ app.use(
 );
 
 // =====================================================
+// MEAL MANAGEMENT
+// =====================================================
+
+app.use(
+    "/api/meals",
+    mealRoutes
+);
+
+// =====================================================
 // ADVERTISEMENTS & TV DISPLAY
 // =====================================================
 
@@ -586,6 +602,8 @@ const startServer =
             console.log(
                 "✅ MongoDB connected"
             );
+
+            startMealReminderScheduler();
 
             app.listen(
                 PORT,
