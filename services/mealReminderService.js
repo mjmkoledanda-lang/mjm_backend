@@ -68,36 +68,39 @@ function formatDisplayDate(mealDateStr) {
     return `${String(dd).padStart(2, "0")} ${monthName}`;
 }
 
-function capitalizeMeal(mealType) {
-    return mealType.charAt(0).toUpperCase() + mealType.slice(1);
-}
+const MOSQUE_REMINDER_LABEL = "Muhiyaddeen Jumma Mosque, Moulavi";
 
-function getMosqueDisplayName() {
-    const baseName = (
-        process.env.MOSQUE_NAME || "Muhiyaddeen Jumma Mosque"
-    ).trim();
+function formatMealReminderMessage({ mealType, mealDateStr, isMealDay }) {
+    const normalizedMealType = String(mealType || "").toLowerCase();
+    const upperMeal = normalizedMealType.toUpperCase();
+    const displayDate = formatDisplayDate(mealDateStr);
+    const headerPrefix = isMealDay ? "TODAY\u2019S" : "TOMORROW\u2019S";
+    const dayWord = isMealDay ? "today" : "tomorrow";
 
-    if (baseName.toLowerCase().includes("moulavi mahalla")) {
-        return baseName;
-    }
-
-    return `${baseName} Moulavi Mahalla`;
+    return [
+        "Assalamu Alaikum,",
+        "Just a kind reminder.",
+        `${headerPrefix} ${upperMeal} REQUEST (${displayDate})`,
+        `You are requested to provide ${normalizedMealType} for ${MOSQUE_REMINDER_LABEL}, ${dayWord}.`,
+        "Please get the food ready on time.",
+        "Jazakallah Khair.",
+    ].join("\n\n");
 }
 
 function buildReminderMessage(mealType, mealDateStr) {
-    const mealLabel = capitalizeMeal(mealType);
-    const displayDate = formatDisplayDate(mealDateStr);
-    const mosqueLabel = getMosqueDisplayName();
-
-    return `Assalamu Alaikum. This is a reminder that you are scheduled to provide ${mealLabel} for ${mosqueLabel} on ${displayDate}. Please arrange the meal accordingly. Jazakallah Khair.`;
+    return formatMealReminderMessage({
+        mealType,
+        mealDateStr,
+        isMealDay: false,
+    });
 }
 
 function buildMealDayReminderMessage(mealType, mealDateStr) {
-    const mealLabel = capitalizeMeal(mealType);
-    const displayDate = formatDisplayDate(mealDateStr);
-    const mosqueLabel = getMosqueDisplayName();
-
-    return `Assalamu Alaikum. This is a reminder that you are scheduled to provide ${mealLabel} for ${mosqueLabel} today (${displayDate}). Please arrange the meal accordingly. Jazakallah Khair.`;
+    return formatMealReminderMessage({
+        mealType,
+        mealDateStr,
+        isMealDay: true,
+    });
 }
 
 function buildIdempotencyKey(

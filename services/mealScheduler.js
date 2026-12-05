@@ -8,9 +8,9 @@ const {
 } = require("./mealReminderService");
 
 const MEAL_DAY_SCHEDULE = [
-    { mealType: "breakfast", hour: 7, minute: 0 },
-    { mealType: "lunch", hour: 11, minute: 30 },
-    { mealType: "dinner", hour: 19, minute: 0 },
+    { mealType: "breakfast", hour: 6, minute: 45 },
+    { mealType: "lunch", hour: 11, minute: 0 },
+    { mealType: "dinner", hour: 18, minute: 0 },
 ];
 
 const INSTANCE_ID = `${os.hostname()}-${process.pid}`;
@@ -87,11 +87,11 @@ async function runDailyMealReminderJob(options = {}) {
     const force = Boolean(options.force);
     const colomboNow = getColomboDateParts(now);
 
-    // Only execute at or after 16:00 (4:00 PM) Asia/Colombo unless forced
-    if (!force && colomboNow.hour < 16) {
+    // Only execute at or after 18:00 (6:00 PM) Asia/Colombo unless forced
+    if (!force && colomboNow.hour < 18) {
         return {
             executed: false,
-            reason: "before_4pm_colombo",
+            reason: "before_6pm_colombo",
             colomboTime: colomboNow,
         };
     }
@@ -252,7 +252,7 @@ function startMealReminderScheduler() {
     }
 
     console.log(
-        `⏰ Meal Reminder Scheduler started (Meal-day: 7:00 AM, 11:30 AM, 7:00 PM & Day-before: 4:00 PM Asia/Colombo, instance=${INSTANCE_ID})`
+        `⏰ Meal Reminder Scheduler started (Meal-day: 6:45 AM, 11:00 AM, 6:00 PM & Day-before: 6:00 PM Asia/Colombo, instance=${INSTANCE_ID})`
     );
 
     return schedulerTimer;
