@@ -70,21 +70,29 @@ function formatDisplayDate(mealDateStr) {
 
 const MOSQUE_REMINDER_LABEL = "Muhiyaddeen Jumma Mosque, Moulavi";
 
+function normalizeAsciiSmsText(text) {
+    return String(text || "")
+        .replace(/[\u2018\u2019]/g, "'")
+        .replace(/[\u201C\u201D]/g, '"');
+}
+
 function formatMealReminderMessage({ mealType, mealDateStr, isMealDay }) {
     const normalizedMealType = String(mealType || "").toLowerCase();
     const upperMeal = normalizedMealType.toUpperCase();
     const displayDate = formatDisplayDate(mealDateStr);
-    const headerPrefix = isMealDay ? "TODAY\u2019S" : "TOMORROW\u2019S";
+    const headerPrefix = isMealDay ? "TODAY'S" : "TOMORROW'S";
     const dayWord = isMealDay ? "today" : "tomorrow";
 
-    return [
-        "Assalamu Alaikum,",
-        "Just a kind reminder.",
-        `${headerPrefix} ${upperMeal} REQUEST (${displayDate})`,
-        `You are requested to provide ${normalizedMealType} for ${MOSQUE_REMINDER_LABEL}, ${dayWord}.`,
-        "Please get the food ready on time.",
-        "Jazakallah Khair.",
-    ].join("\n\n");
+    return normalizeAsciiSmsText(
+        [
+            "Assalamu Alaikum,",
+            "Just a kind reminder.",
+            `${headerPrefix} ${upperMeal} (${displayDate})`,
+            `You are assigned to provide ${normalizedMealType} for ${MOSQUE_REMINDER_LABEL}, ${dayWord}.`,
+            "Please get the food ready on time.",
+            "Jazakallah Khair.",
+        ].join("\n\n")
+    );
 }
 
 function buildReminderMessage(mealType, mealDateStr) {
@@ -115,7 +123,7 @@ function buildIdempotencyKey(
     return `${mealDateStr}:${mealType}:${normalizedPhone}`;
 }
 
-async function previewRemindersForDate(targetDateParts) {
+async function previewRemindersForDate(targetDateParts, reminderType = "day_before") {
     const schedule = await getOrGenerateMonthlySchedule(
         targetDateParts.year,
         targetDateParts.month
@@ -161,17 +169,23 @@ async function previewRemindersForDate(targetDateParts) {
         const idempotencyKey = buildIdempotencyKey(
             targetDateParts.dateStr,
             mealType,
-            normalizedPhone
+            normalizedPhone,
+            reminderType
         );
         const existing = await MealReminderLog.findOne({ idempotencyKey });
+        const previewMessage =
+            reminderType === "meal_day"
+                ? buildMealDayReminderMessage(mealType, targetDateParts.dateStr)
+                : buildReminderMessage(mealType, targetDateParts.dateStr);
 
         items.push({
             mealDate: targetDateParts.dateStr,
             mealType,
+            reminderType,
             assigned: true,
             supplierName: slot.supplierName,
             contactNumber: normalizedPhone,
-            message: buildReminderMessage(mealType, targetDateParts.dateStr),
+            message: previewMessage,
             alreadySent: existing?.status === "sent",
             willSend: existing?.status !== "sent",
             existingStatus: existing?.status || null,

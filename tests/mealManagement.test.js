@@ -302,7 +302,7 @@ describe("Monthly Meal Management & Automatic SMS Reminder System", () => {
         assert.equal(dec2026.dailyAssignments[0].breakfast.supplierName, "Updated Master");
     });
 
-    it("11-16. 6 PM Asia/Colombo execution, B/L/D reminders, skipping unassigned, duplicate prevention", async () => {
+    it("11-16. 7 PM Asia/Colombo execution, B/L/D reminders, skipping unassigned, duplicate prevention", async () => {
         const tpl = await getOrCreateActiveTemplate("user1");
         // Day 5: Breakfast & Lunch assigned, Dinner unassigned
         tpl.monthlyAssignments[4].breakfast = {
@@ -324,20 +324,20 @@ describe("Monthly Meal Management & Automatic SMS Reminder System", () => {
             return { status: "success", data: "mock-id" };
         };
 
-        // Before 6 PM Colombo (17:59 Asia/Colombo = 12:29 UTC on Dec 4)
-        const before6pm = new Date("2026-12-04T12:29:00.000Z");
+        // Before 7 PM Colombo (18:59 Asia/Colombo = 13:29 UTC on Dec 4)
+        const before7pm = new Date("2026-12-04T13:29:00.000Z");
         const earlyRun = await runDailyMealReminderJob({
-            now: before6pm,
+            now: before7pm,
             smsSender: mockSms,
         });
         assert.equal(earlyRun.executed, false);
-        assert.equal(earlyRun.reason, "before_6pm_colombo");
+        assert.equal(earlyRun.reason, "before_7pm_colombo");
         assert.equal(sentMessages.length, 0);
 
-        // Exactly 6:00 PM Colombo (18:00 Asia/Colombo = 12:30 UTC on Dec 4)
-        const at6pm = new Date("2026-12-04T12:30:00.000Z");
+        // Exactly 7:00 PM Colombo (19:00 Asia/Colombo = 13:30 UTC on Dec 4)
+        const at7pm = new Date("2026-12-04T13:30:00.000Z");
         const run1 = await runDailyMealReminderJob({
-            now: at6pm,
+            now: at7pm,
             smsSender: mockSms,
         });
         assert.equal(run1.executed, true);
@@ -350,8 +350,8 @@ describe("Monthly Meal Management & Automatic SMS Reminder System", () => {
             [
                 "Assalamu Alaikum,",
                 "Just a kind reminder.",
-                "TOMORROW\u2019S BREAKFAST REQUEST (05 December)",
-                "You are requested to provide breakfast for Muhiyaddeen Jumma Mosque, Moulavi, tomorrow.",
+                "TOMORROW'S BREAKFAST (05 December)",
+                "You are assigned to provide breakfast for Muhiyaddeen Jumma Mosque, Moulavi, tomorrow.",
                 "Please get the food ready on time.",
                 "Jazakallah Khair.",
             ].join("\n\n")
@@ -361,16 +361,16 @@ describe("Monthly Meal Management & Automatic SMS Reminder System", () => {
             [
                 "Assalamu Alaikum,",
                 "Just a kind reminder.",
-                "TOMORROW\u2019S LUNCH REQUEST (05 December)",
-                "You are requested to provide lunch for Muhiyaddeen Jumma Mosque, Moulavi, tomorrow.",
+                "TOMORROW'S LUNCH (05 December)",
+                "You are assigned to provide lunch for Muhiyaddeen Jumma Mosque, Moulavi, tomorrow.",
                 "Please get the food ready on time.",
                 "Jazakallah Khair.",
             ].join("\n\n")
         );
 
-        // Duplicate run / second backend instance at 18:01 must not send duplicates
+        // Duplicate run / second backend instance at 19:01 must not send duplicates
         const run2 = await runDailyMealReminderJob({
-            now: new Date("2026-12-04T12:31:00.000Z"),
+            now: new Date("2026-12-04T13:31:00.000Z"),
             smsSender: mockSms,
         });
         assert.equal(run2.executed, false);
@@ -417,7 +417,7 @@ describe("Monthly Meal Management & Automatic SMS Reminder System", () => {
         };
         await schedule.save();
 
-        // Change supplier before 6 PM execution
+        // Change supplier before 7 PM execution
         schedule.dailyAssignments[4].breakfast = {
             supplierName: "New Supplier",
             contactNumber: "94775555555",
@@ -427,7 +427,7 @@ describe("Monthly Meal Management & Automatic SMS Reminder System", () => {
 
         const sentTo = [];
         await runDailyMealReminderJob({
-            now: new Date("2026-12-04T12:30:00.000Z"),
+            now: new Date("2026-12-04T13:30:00.000Z"),
             smsSender: async (to) => {
                 sentTo.push(to);
                 return { status: "success" };
@@ -437,7 +437,7 @@ describe("Monthly Meal Management & Automatic SMS Reminder System", () => {
 
         // Simulate backend restart: lock and reminder logs are still in DB
         const afterRestart = await runDailyMealReminderJob({
-            now: new Date("2026-12-04T13:00:00.000Z"),
+            now: new Date("2026-12-04T14:00:00.000Z"),
             smsSender: async (to) => {
                 sentTo.push(to);
                 return { status: "success" };
@@ -447,7 +447,7 @@ describe("Monthly Meal Management & Automatic SMS Reminder System", () => {
         assert.equal(sentTo.length, 1);
     });
 
-    it("21. All 6 notification scenarios: Meal-day (6:45 AM, 11:00 AM, 6:00 PM) & Previous-day (6:00 PM) Asia/Colombo with exact templates", async () => {
+    it("21. All 6 notification scenarios: Meal-day (6:45 AM, 11:00 AM, 6:00 PM) & Previous-day (7:00 PM) Asia/Colombo with exact templates", async () => {
         const tpl = await getOrCreateActiveTemplate("user1");
         // Day 5 assignments (05 December) with 3 distinct suppliers
         tpl.monthlyAssignments[4].breakfast = {
@@ -504,8 +504,8 @@ describe("Monthly Meal Management & Automatic SMS Reminder System", () => {
             [
                 "Assalamu Alaikum,",
                 "Just a kind reminder.",
-                "TODAY'S BREAKFAST REQUEST (05 December)",
-                "You are requested to provide breakfast for Muhiyaddeen Jumma Mosque, Moulavi, today.",
+                "TODAY'S BREAKFAST (05 December)",
+                "You are assigned to provide breakfast for Muhiyaddeen Jumma Mosque, Moulavi, today.",
                 "Please get the food ready on time.",
                 "Jazakallah Khair.",
             ].join("\n\n")
@@ -526,8 +526,8 @@ describe("Monthly Meal Management & Automatic SMS Reminder System", () => {
             [
                 "Assalamu Alaikum,",
                 "Just a kind reminder.",
-                "TODAY'S LUNCH REQUEST (05 December)",
-                "You are requested to provide lunch for Muhiyaddeen Jumma Mosque, Moulavi, today.",
+                "TODAY'S LUNCH (05 December)",
+                "You are assigned to provide lunch for Muhiyaddeen Jumma Mosque, Moulavi, today.",
                 "Please get the food ready on time.",
                 "Jazakallah Khair.",
             ].join("\n\n")
@@ -539,9 +539,10 @@ describe("Monthly Meal Management & Automatic SMS Reminder System", () => {
         await runDailyMealReminderJob({ now: at1759, smsSender: mockSms });
         assert.equal(sent.length, 2);
 
-        // 6) At 6:00 PM Colombo (18:00 Asia/Colombo = 12:30 UTC on Dec 5) -> Dinner meal-day + Previous-day B/L/D for 06 December
+        // 6) At 6:00 PM Colombo (18:00 Asia/Colombo = 12:30 UTC on Dec 5) -> Dinner meal-day only (Previous-day is 7:00 PM)
         const at1800 = new Date("2026-12-05T12:30:00.000Z");
         await runMealDayReminderJobs({ now: at1800, smsSender: mockSms });
+        await runDailyMealReminderJob({ now: at1800, smsSender: mockSms });
         assert.equal(sent.length, 3);
         assert.equal(sent[2].to, "94773330003");
         assert.equal(
@@ -549,14 +550,21 @@ describe("Monthly Meal Management & Automatic SMS Reminder System", () => {
             [
                 "Assalamu Alaikum,",
                 "Just a kind reminder.",
-                "TODAY'S DINNER REQUEST (05 December)",
-                "You are requested to provide dinner for Muhiyaddeen Jumma Mosque, Moulavi, today.",
+                "TODAY'S DINNER (05 December)",
+                "You are assigned to provide dinner for Muhiyaddeen Jumma Mosque, Moulavi, today.",
                 "Please get the food ready on time.",
                 "Jazakallah Khair.",
             ].join("\n\n")
         );
 
-        await runDailyMealReminderJob({ now: at1800, smsSender: mockSms });
+        // 7) At 6:59 PM Colombo (18:59 Asia/Colombo = 13:29 UTC on Dec 5) -> Previous-day not due yet
+        const at1859 = new Date("2026-12-05T13:29:00.000Z");
+        await runDailyMealReminderJob({ now: at1859, smsSender: mockSms });
+        assert.equal(sent.length, 3);
+
+        // 8) At 7:00 PM Colombo (19:00 Asia/Colombo = 13:30 UTC on Dec 5) -> Previous-day B/L/D for 06 December
+        const at1900 = new Date("2026-12-05T13:30:00.000Z");
+        await runDailyMealReminderJob({ now: at1900, smsSender: mockSms });
         assert.equal(sent.length, 6);
         assert.equal(sent[3].to, "94774440001");
         assert.equal(
@@ -564,8 +572,8 @@ describe("Monthly Meal Management & Automatic SMS Reminder System", () => {
             [
                 "Assalamu Alaikum,",
                 "Just a kind reminder.",
-                "TOMORROW'S BREAKFAST REQUEST (06 December)",
-                "You are requested to provide breakfast for Muhiyaddeen Jumma Mosque, Moulavi, tomorrow.",
+                "TOMORROW'S BREAKFAST (06 December)",
+                "You are assigned to provide breakfast for Muhiyaddeen Jumma Mosque, Moulavi, tomorrow.",
                 "Please get the food ready on time.",
                 "Jazakallah Khair.",
             ].join("\n\n")
@@ -576,8 +584,8 @@ describe("Monthly Meal Management & Automatic SMS Reminder System", () => {
             [
                 "Assalamu Alaikum,",
                 "Just a kind reminder.",
-                "TOMORROW'S LUNCH REQUEST (06 December)",
-                "You are requested to provide lunch for Muhiyaddeen Jumma Mosque, Moulavi, tomorrow.",
+                "TOMORROW'S LUNCH (06 December)",
+                "You are assigned to provide lunch for Muhiyaddeen Jumma Mosque, Moulavi, tomorrow.",
                 "Please get the food ready on time.",
                 "Jazakallah Khair.",
             ].join("\n\n")
@@ -588,17 +596,22 @@ describe("Monthly Meal Management & Automatic SMS Reminder System", () => {
             [
                 "Assalamu Alaikum,",
                 "Just a kind reminder.",
-                "TOMORROW'S DINNER REQUEST (06 December)",
-                "You are requested to provide dinner for Muhiyaddeen Jumma Mosque, Moulavi, tomorrow.",
+                "TOMORROW'S DINNER (06 December)",
+                "You are assigned to provide dinner for Muhiyaddeen Jumma Mosque, Moulavi, tomorrow.",
                 "Please get the food ready on time.",
                 "Jazakallah Khair.",
             ].join("\n\n")
         );
 
-        // 7) Duplicate run at 6:05 PM Colombo must not send any duplicate SMS
-        const at1805 = new Date("2026-12-05T12:35:00.000Z");
-        await runMealDayReminderJobs({ now: at1805, smsSender: mockSms });
-        await runDailyMealReminderJob({ now: at1805, smsSender: mockSms });
+        // Verify all 6 messages use pure 7-bit ASCII (no curly apostrophes/smart quotes)
+        for (const item of sent) {
+            assert.match(item.message, /^[\x00-\x7F]*$/);
+        }
+
+        // 9) Duplicate run at 7:05 PM Colombo must not send any duplicate SMS
+        const at1905 = new Date("2026-12-05T13:35:00.000Z");
+        await runMealDayReminderJobs({ now: at1905, smsSender: mockSms });
+        await runDailyMealReminderJob({ now: at1905, smsSender: mockSms });
         assert.equal(sent.length, 6);
     });
 });

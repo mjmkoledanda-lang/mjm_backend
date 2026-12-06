@@ -30,4 +30,19 @@ router.get("/reminders/:id", ...adminOnly, mealController.getReminderById);
 router.post("/reminders/:id/retry", ...adminOnly, mealController.retryReminder);
 router.post("/reminders/preview", ...adminOnly, mealController.previewReminders);
 
+const allowCronOrAdmin = (req, res, next) => {
+    const cronSecret = process.env.MEAL_CRON_SECRET;
+    const providedSecret = req.headers["x-cron-secret"];
+    if (cronSecret && providedSecret && providedSecret === cronSecret) {
+        return next();
+    }
+    return protect(req, res, (err) => {
+        if (err) return next(err);
+        return authorizeRoles("superadmin", "admin")(req, res, next);
+    });
+};
+
+// Protected Scheduler Tick (for external cron / Render Cron Job fallback)
+router.post("/scheduler/tick", allowCronOrAdmin, mealController.triggerSchedulerTick);
+
 module.exports = router;

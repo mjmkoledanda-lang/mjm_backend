@@ -18,6 +18,10 @@ const {
     previewRemindersForDate,
     retryReminderLog,
 } = require("../services/mealReminderService");
+const {
+    runDailyMealReminderJob,
+    runMealDayReminderJobs,
+} = require("../services/mealScheduler");
 
 function handleControllerError(res, err, fallbackMessage) {
     const status = err.statusCode || (err.code === 11000 ? 409 : 500);
@@ -585,7 +589,7 @@ exports.retryReminder = async (req, res) => {
 
 exports.previewReminders = async (req, res) => {
     try {
-        const { date } = req.body || {};
+        const { date, reminderType } = req.body || {};
         let targetParts;
 
         if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
@@ -595,12 +599,29 @@ exports.previewReminders = async (req, res) => {
             targetParts = getTomorrowColomboDateParts();
         }
 
-        const preview = await previewRemindersForDate(targetParts);
+        const validType = reminderType === "meal_day" ? "meal_day" : "day_before";
+        const preview = await previewRemindersForDate(targetParts, validType);
         return res.status(200).json({
             success: true,
             data: preview,
         });
     } catch (err) {
         return handleControllerError(res, err, "Failed to preview reminders");
+    }
+};
+
+exports.triggerSchedulerTick = async (req, res) => {
+    try {
+        const mealDayResults = await runMealDayReminderJobs();
+        const dayBeforeResult = await runDailyMealReminderJob();
+        return res.status(200).json({
+            success: true,
+            data: {
+                mealDayResults,
+                dayBeforeResult,
+            },
+        });
+    } catch (err) {
+        return handleControllerError(res, err, "Failed to execute scheduler tick");
     }
 };

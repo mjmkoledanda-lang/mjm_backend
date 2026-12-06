@@ -87,11 +87,11 @@ async function runDailyMealReminderJob(options = {}) {
     const force = Boolean(options.force);
     const colomboNow = getColomboDateParts(now);
 
-    // Only execute at or after 18:00 (6:00 PM) Asia/Colombo unless forced
-    if (!force && colomboNow.hour < 18) {
+    // Only execute at or after 19:00 (7:00 PM) Asia/Colombo unless forced
+    if (!force && colomboNow.hour < 19) {
         return {
             executed: false,
-            reason: "before_6pm_colombo",
+            reason: "before_7pm_colombo",
             colomboTime: colomboNow,
         };
     }
@@ -252,7 +252,7 @@ function startMealReminderScheduler() {
     }
 
     console.log(
-        `⏰ Meal Reminder Scheduler started (Meal-day: 6:45 AM, 11:00 AM, 6:00 PM & Day-before: 6:00 PM Asia/Colombo, instance=${INSTANCE_ID})`
+        `⏰ Meal Reminder Scheduler started (Meal-day: 6:45 AM, 11:00 AM, 6:00 PM & Day-before: 7:00 PM Asia/Colombo, instance=${INSTANCE_ID})`
     );
 
     return schedulerTimer;
