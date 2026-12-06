@@ -504,7 +504,7 @@ describe("Monthly Meal Management & Automatic SMS Reminder System", () => {
             [
                 "Assalamu Alaikum,",
                 "Just a kind reminder.",
-                "TODAY\u2019S BREAKFAST REQUEST (05 December)",
+                "TODAY'S BREAKFAST REQUEST (05 December)",
                 "You are requested to provide breakfast for Muhiyaddeen Jumma Mosque, Moulavi, today.",
                 "Please get the food ready on time.",
                 "Jazakallah Khair.",
@@ -526,7 +526,7 @@ describe("Monthly Meal Management & Automatic SMS Reminder System", () => {
             [
                 "Assalamu Alaikum,",
                 "Just a kind reminder.",
-                "TODAY\u2019S LUNCH REQUEST (05 December)",
+                "TODAY'S LUNCH REQUEST (05 December)",
                 "You are requested to provide lunch for Muhiyaddeen Jumma Mosque, Moulavi, today.",
                 "Please get the food ready on time.",
                 "Jazakallah Khair.",
@@ -549,7 +549,7 @@ describe("Monthly Meal Management & Automatic SMS Reminder System", () => {
             [
                 "Assalamu Alaikum,",
                 "Just a kind reminder.",
-                "TODAY\u2019S DINNER REQUEST (05 December)",
+                "TODAY'S DINNER REQUEST (05 December)",
                 "You are requested to provide dinner for Muhiyaddeen Jumma Mosque, Moulavi, today.",
                 "Please get the food ready on time.",
                 "Jazakallah Khair.",
@@ -564,7 +564,7 @@ describe("Monthly Meal Management & Automatic SMS Reminder System", () => {
             [
                 "Assalamu Alaikum,",
                 "Just a kind reminder.",
-                "TOMORROW\u2019S BREAKFAST REQUEST (06 December)",
+                "TOMORROW'S BREAKFAST REQUEST (06 December)",
                 "You are requested to provide breakfast for Muhiyaddeen Jumma Mosque, Moulavi, tomorrow.",
                 "Please get the food ready on time.",
                 "Jazakallah Khair.",
@@ -576,7 +576,7 @@ describe("Monthly Meal Management & Automatic SMS Reminder System", () => {
             [
                 "Assalamu Alaikum,",
                 "Just a kind reminder.",
-                "TOMORROW\u2019S LUNCH REQUEST (06 December)",
+                "TOMORROW'S LUNCH REQUEST (06 December)",
                 "You are requested to provide lunch for Muhiyaddeen Jumma Mosque, Moulavi, tomorrow.",
                 "Please get the food ready on time.",
                 "Jazakallah Khair.",
@@ -588,7 +588,7 @@ describe("Monthly Meal Management & Automatic SMS Reminder System", () => {
             [
                 "Assalamu Alaikum,",
                 "Just a kind reminder.",
-                "TOMORROW\u2019S DINNER REQUEST (06 December)",
+                "TOMORROW'S DINNER REQUEST (06 December)",
                 "You are requested to provide dinner for Muhiyaddeen Jumma Mosque, Moulavi, tomorrow.",
                 "Please get the food ready on time.",
                 "Jazakallah Khair.",
