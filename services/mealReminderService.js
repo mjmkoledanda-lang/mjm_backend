@@ -89,11 +89,7 @@ function formatMealReminderMessage({ mealType, mealDateStr, isMealDay }) {
             "Just a kind reminder.",
             `${headerPrefix} ${upperMeal} (${displayDate})`,
             `You are assigned to provide ${normalizedMealType} for ${MOSQUE_REMINDER_LABEL}, ${dayWord}.`,
-<<<<<<< HEAD
             "Kindly have the food ready on time.",
-=======
-            "Kindly have the food ready on time",
->>>>>>> 0441b6d (11-12)
             "Jazakallah Khair.",
         ].join("\n\n")
     );
