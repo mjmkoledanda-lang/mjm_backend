@@ -2,6 +2,12 @@ const Payment = require("../models/Payment");
 const Family = require("../models/Family");
 const sendSMS = require("../utils/sendSMS");
 const { calculateFamilyArrears } = require("../utils/arrearsHelper");
+const { logActivity } = require("../utils/activityLogger");
+
+const MONTH_NAMES = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+];
 
 
 // ================================
@@ -71,6 +77,16 @@ exports.markPayment = async (req, res) => {
         }
 
         res.status(200).json(payment);
+
+        await logActivity({
+            req,
+            action: "PAYMENT_MARKED",
+            category: "PAYMENT",
+            targetFamily: familyData,
+            amount: payment.amount,
+            message: `${req.user?.name || "Admin"} marked ${MONTH_NAMES[monthNum - 1] || monthNum} ${yearNum} as paid for Family ${familyData.familyId} (${familyData.headName})`,
+            details: { year: yearNum, month: monthNum, paymentId: payment._id }
+        });
 
     } catch (error) {
         console.error("MARK PAYMENT ERROR:", error);
@@ -188,6 +204,16 @@ Total Arrears: Rs.${totalArrears.toLocaleString()}
 Jazakallah Khair.`;
 
             await sendSMS(phone, message);
+
+            await logActivity({
+                req,
+                action: "SMS_PAYMENT_RECEIPT",
+                category: "SMS",
+                targetFamily: family,
+                amount,
+                message: `${req.user?.name || "Admin"} printed receipt & sent SMS to Family ${family.familyId} (${family.headName}) for ${paidFor}`,
+                details: { phone, paidFor, months, year }
+            });
         }
 
         res.json({
@@ -308,6 +334,16 @@ Jazakallah Khair.`;
 
         await sendSMS(phone, message);
 
+        await logActivity({
+            req,
+            action: "SMS_PAYMENT",
+            category: "SMS",
+            targetFamily: family,
+            amount,
+            message: `${req.user?.name || "Admin"} sent payment SMS to Family ${family.familyId} (${family.headName}) for ${paidFor}`,
+            details: { phone, paidFor, months, year }
+        });
+
         res.json({
             success: true,
             message: "SMS sent successfully"
@@ -328,7 +364,22 @@ Jazakallah Khair.`;
 // ================================
 exports.deletePayment = async (req, res) => {
     try {
+        const payment = await Payment.findById(req.params.id).populate("family");
         await Payment.findByIdAndDelete(req.params.id);
+
+        if (payment) {
+            const fam = payment.family;
+            await logActivity({
+                req,
+                action: "PAYMENT_DELETED",
+                category: "PAYMENT",
+                targetFamily: fam || null,
+                amount: payment.amount,
+                message: `${req.user?.name || "Admin"} removed payment ${MONTH_NAMES[payment.month - 1] || payment.month} ${payment.year} for Family ${fam?.familyId || "N/A"} (${fam?.headName || "N/A"})`,
+                details: { year: payment.year, month: payment.month }
+            });
+        }
+
         res.json({ message: "Payment removed" });
     } catch (error) {
         res.status(500).json({ message: error.message });
@@ -517,6 +568,16 @@ Jazakallah Khair.`;
 
                 await sendSMS(phone, message);
 
+            await logActivity({
+                req,
+                action: "SMS_PAYMENT_RECEIPT",
+                category: "SMS",
+                targetFamily: family,
+                amount,
+                message: `${req.user?.name || "Admin"} printed receipt & sent SMS to Family ${family.familyId} (${family.headName}) for ${paidFor}`,
+                details: { phone, paidFor, months, year }
+            });
+
                 sent++;
 
             } catch (err) {
@@ -530,6 +591,14 @@ Jazakallah Khair.`;
                 failed++;
             }
         }
+
+        await logActivity({
+            req,
+            action: "SMS_BULK_ARREARS",
+            category: "SMS",
+            message: `${req.user?.name || "Admin"} sent bulk arrears SMS (${sent} sent, ${skipped} skipped, ${failed} failed)`,
+            details: { totalFamilies, sent, skipped, failed }
+        });
 
         res.json({
             success: true,

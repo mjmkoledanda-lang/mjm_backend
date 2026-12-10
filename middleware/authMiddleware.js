@@ -25,6 +25,10 @@ exports.protect = async (req, res, next) => {
             return res.status(401).json({ message: "User account not found or deactivated" });
         }
 
+        if (req.user.isSuspended) {
+            return res.status(403).json({ message: "Your account has been suspended. Please contact the administrator." });
+        }
+
         next();
 
     } catch (error) {

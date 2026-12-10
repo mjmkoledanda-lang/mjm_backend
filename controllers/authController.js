@@ -3,6 +3,7 @@ const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
 const sendSMS = require("../utils/sendSMS");
+const { logActivity } = require("../utils/activityLogger");
 
 // Helper: Clean Sri Lankan mobile number
 const cleanPhone = (raw) => {
@@ -68,12 +69,21 @@ exports.createAdmin = async (req, res) => {
 
         const hashed = await bcrypt.hash(password, 12);
 
-        await User.create({
+        const createdAdmin = await User.create({
             name: name.trim(),
             email: email.toLowerCase().trim(),
             password: hashed,
             role: "admin",
             phone: formattedPhone
+        });
+
+        await logActivity({
+            req,
+            action: "ADMIN_CREATED",
+            category: "ADMIN",
+            targetUser: createdAdmin,
+            message: `${req.user?.name || "Admin"} created admin ${createdAdmin.name} (${createdAdmin.email})`,
+            details: { role: createdAdmin.role, phone: formattedPhone }
         });
 
         res.status(201).json({
@@ -137,6 +147,12 @@ exports.loginUser = async (req, res) => {
 
         if (!match) {
             return res.status(401).json({ message: "Invalid email or password" });
+        }
+
+        if (user.isSuspended) {
+            return res.status(403).json({
+                message: "Your account has been suspended. Please contact the administrator."
+            });
         }
 
         // Case A: User has no phone set up for 2FA OTP
@@ -266,6 +282,12 @@ exports.verifyLoginOTP = async (req, res) => {
             return res.status(400).json({ message: "User account not found" });
         }
 
+        if (user.isSuspended) {
+            return res.status(403).json({
+                message: "Your account has been suspended. Please contact the administrator."
+            });
+        }
+
         if (!user.loginOtp || !user.loginOtpExpires) {
             return res.status(400).json({ message: "No active OTP request found. Please login again." });
         }
@@ -377,10 +399,63 @@ exports.resendLoginOTP = async (req, res) => {
 
 exports.getAdmins = async (req, res) => {
     try {
-        const admins = await User.find().select("name email role phone createdAt").sort({ createdAt: -1 });
+        const admins = await User.find()
+            .select("name email role phone isSuspended createdAt")
+            .sort({ createdAt: -1 });
         res.json(admins);
     } catch (error) {
         res.status(500).json({ message: "Failed to fetch admins" });
+    }
+};
+
+exports.toggleSuspendAdmin = async (req, res) => {
+    try {
+        const { adminId } = req.params;
+        const target = await User.findById(adminId);
+
+        if (!target) {
+            return res.status(404).json({ message: "User not found" });
+        }
+
+        if (String(target._id) === String(req.user._id)) {
+            return res.status(400).json({ message: "You cannot suspend your own account" });
+        }
+
+        const nextState =
+            typeof req.body?.isSuspended === "boolean"
+                ? req.body.isSuspended
+                : !target.isSuspended;
+
+        target.isSuspended = nextState;
+        if (nextState) {
+            target.refreshToken = null;
+        }
+        await target.save();
+
+        await logActivity({
+            req,
+            action: nextState ? "ADMIN_SUSPENDED" : "ADMIN_UNSUSPENDED",
+            category: "ADMIN",
+            targetUser: target,
+            message: `${req.user?.name || "Ultrasuperadmin"} ${nextState ? "suspended" : "reactivated"} ${target.role} ${target.name} (${target.email})`,
+            details: { targetRole: target.role, isSuspended: nextState }
+        });
+
+        res.json({
+            success: true,
+            message: `User ${nextState ? "suspended" : "reactivated"} successfully`,
+            admin: {
+                _id: target._id,
+                name: target.name,
+                email: target.email,
+                role: target.role,
+                phone: target.phone,
+                isSuspended: target.isSuspended
+            }
+        });
+    } catch (error) {
+        console.error("Toggle suspend error:", error);
+        res.status(500).json({ message: "Failed to update suspension status" });
     }
 };
 
@@ -430,6 +505,9 @@ exports.refreshToken = async (req, res) => {
 
         if (!user || user.refreshToken !== token)
             return res.status(401).json({ message: "Invalid refresh token" });
+
+        if (user.isSuspended)
+            return res.status(403).json({ message: "Your account has been suspended. Please contact the administrator." });
 
         const newAccessToken = generateAccessToken(user);
 

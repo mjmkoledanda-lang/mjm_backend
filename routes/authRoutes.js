@@ -14,7 +14,8 @@ const {
     logoutUser,
     createAdmin,
     getAdmins,
-    updateAdminPhone
+    updateAdminPhone,
+    toggleSuspendAdmin
 } = require("../controllers/authController");
 
 const { protect } = require("../middleware/authMiddleware");
@@ -70,6 +71,13 @@ router.put(
     protect,
     authorizeRoles("superadmin"),
     updateAdminPhone
+);
+
+router.put(
+    "/admin/:adminId/suspend",
+    protect,
+    authorizeRoles("ultrasuperadmin"),
+    toggleSuspendAdmin
 );
 
 module.exports = router;

@@ -596,7 +596,8 @@ describe("Monthly Meal Management & Automatic SMS Reminder System", () => {
             [
                 "Assalamu Alaikum,",
                 "Just a kind reminder.",
-                "TOMORROW'S DINNER (06 December)",
+                "TOMORROW'ri" +
+                "S DINNER (06 December)",
                 "You are assigned to provide dinner for Muhiyaddeen Jumma Mosque, Moulavi, tomorrow.",
                 "Please get the food ready on time.",
                 "Jazakallah Khair.",

@@ -1,6 +1,7 @@
 const Family = require("../models/Family");
 const Payment = require("../models/Payment");
 const sendSMS = require("../utils/sendSMS");
+const { logActivity } = require("../utils/activityLogger");
 
 // ==============================
 // Send Payment Receipt SMS
@@ -51,6 +52,16 @@ Jazakallah`;
         console.log("Sending SMS to:", phone);
 
         await sendSMS(phone, message);
+
+        await logActivity({
+            req,
+            action: "SMS_PAYMENT",
+            category: "SMS",
+            targetFamily: family,
+            amount: payment.amount,
+            message: `${req.user?.name || "Admin"} sent payment SMS to Family ${family.familyId} (${family.headName}) for ${payment.month}/${payment.year}`,
+            details: { phone, month: payment.month, year: payment.year }
+        });
 
         return res.json({
             message: "SMS sent successfully"
@@ -157,6 +168,14 @@ exports.sendCustomSMS = async (req, res) => {
                 failed++;
             }
         }
+
+        await logActivity({
+            req,
+            action: "SMS_CUSTOM",
+            category: "SMS",
+            message: `${req.user?.name || "Admin"} sent custom broadcast SMS to ${sent}/${uniquePhones.length} families`,
+            details: { customMessage: message, totalNumbers: uniquePhones.length, sent, failed }
+        });
 
         return res.json({
             message: "SMS broadcast completed",

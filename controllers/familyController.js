@@ -2,6 +2,7 @@ const Family = require("../models/Family");
 const Member = require("../models/Member");
 const QRCode = require("qrcode");
 const { v4: uuidv4 } = require("uuid");
+const { logActivity } = require("../utils/activityLogger");
 
 
 
@@ -93,6 +94,21 @@ exports.createFamily = async (req, res) => {
             success: true,
             message: "Family created with QR",
             data: family
+        });
+
+        await logActivity({
+            req,
+            action: "FAMILY_CREATED",
+            category: "FAMILY",
+            targetFamily: family,
+            amount: family.monthlyAmount,
+            message: `${req.user?.name || "Admin"} added new family ${family.familyId} (${family.headName})`,
+            details: {
+                familyId: family.familyId,
+                headName: family.headName,
+                phone: family.phone,
+                monthlyAmount: family.monthlyAmount
+            }
         });
 
     } catch (error) {
@@ -370,6 +386,15 @@ exports.updateFamily = async (req, res) => {
             });
         }
 
+        await logActivity({
+            req,
+            action: "FAMILY_UPDATED",
+            category: "FAMILY",
+            targetFamily: family,
+            message: `${req.user?.name || "Admin"} edited family ${family.familyId} (${family.headName})`,
+            details: { updatedFields: Object.keys(updateData) }
+        });
+
         res.json(family);
 
     } catch (error) {
@@ -398,6 +423,15 @@ exports.deleteFamily = async (req, res) => {
         await Member.deleteMany({ family: familyId });
 
         await Family.findByIdAndDelete(familyId);
+
+        await logActivity({
+            req,
+            action: "FAMILY_DELETED",
+            category: "FAMILY",
+            targetFamily: family,
+            message: `${req.user?.name || "Admin"} deleted family ${family.familyId} (${family.headName})`,
+            details: { familyId: family.familyId, headName: family.headName }
+        });
 
         res.json({
             message: "Family deleted successfully"

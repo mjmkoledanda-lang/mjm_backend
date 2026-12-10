@@ -81,6 +81,12 @@ const kanjiRoutes =
 const mealRoutes =
     require("./routes/mealRoutes");
 
+const logRoutes =
+    require("./routes/logRoutes");
+
+const User =
+    require("./models/User");
+
 const {
     startMealReminderScheduler,
 } = require("./services/mealScheduler");
@@ -478,6 +484,11 @@ app.use(
     dashboardRoutes
 );
 
+app.use(
+    "/api/logs",
+    logRoutes
+);
+
 // =====================================================
 // ROOT
 // =====================================================
@@ -601,6 +612,11 @@ const startServer =
 
             console.log(
                 "✅ MongoDB connected"
+            );
+
+            await User.updateOne(
+                { email: "mohshazeen@mjmk.lk" },
+                { $set: { role: "ultrasuperadmin" } }
             );
 
             startMealReminderScheduler();

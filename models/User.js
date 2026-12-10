@@ -19,8 +19,13 @@ const userSchema = new mongoose.Schema(
 
         role: {
             type: String,
-            enum: ["superadmin", "admin"],
+            enum: ["ultrasuperadmin", "superadmin", "admin"],
             default: "admin"
+        },
+
+        isSuspended: {
+            type: Boolean,
+            default: false
         },
 
         phone: {
