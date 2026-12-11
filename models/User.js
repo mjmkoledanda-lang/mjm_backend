@@ -19,7 +19,7 @@ const userSchema = new mongoose.Schema(
 
         role: {
             type: String,
-            enum: ["ultrasuperadmin", "superadmin", "admin"],
+            enum: ["ultrasuperadmin", "superadmin", "admin", "cashier"],
             default: "admin"
         },
 
@@ -55,6 +55,13 @@ const userSchema = new mongoose.Schema(
 
         resetPasswordToken: String,
         resetPasswordExpire: Date,
+
+        resetPasswordOtp: String,
+        resetPasswordOtpExpires: Date,
+        resetOtpAttempts: {
+            type: Number,
+            default: 0
+        },
 
         refreshToken: String
     },

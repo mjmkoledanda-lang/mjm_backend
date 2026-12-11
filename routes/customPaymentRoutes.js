@@ -5,7 +5,7 @@ const { protect } = require("../middleware/authMiddleware");
 const { authorizeRoles } = require("../middleware/roleMiddleware");
 
 router.use(protect);
-router.use(authorizeRoles("superadmin", "admin"));
+router.use(authorizeRoles("superadmin", "admin", "cashier"));
 
 // ==============================
 // ADD CUSTOM PAYMENT

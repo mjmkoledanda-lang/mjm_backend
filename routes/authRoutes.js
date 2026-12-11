@@ -11,6 +11,10 @@ const {
     refreshToken,
     forgotPassword,
     resetPassword,
+    forgotPasswordOTP,
+    resetPasswordWithOTP,
+    changePassword,
+    getMe,
     logoutUser,
     createAdmin,
     getAdmins,
@@ -50,6 +54,10 @@ router.post("/logout", logoutUser);
 router.post("/refresh", refreshToken);
 router.post("/forgot-password", authLimiter, forgotPassword);
 router.post("/reset-password/:token", resetPassword);
+router.post("/forgot-password-otp", otpLimiter, forgotPasswordOTP);
+router.post("/reset-password-otp", otpLimiter, resetPasswordWithOTP);
+router.put("/change-password", protect, changePassword);
+router.get("/me", protect, getMe);
 
 // Superadmin Management
 router.post(

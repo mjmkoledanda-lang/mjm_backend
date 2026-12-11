@@ -25,7 +25,7 @@ const { authorizeRoles } = require("../middleware/roleMiddleware");
 router.get(
     "/total-arrears-all",
     protect,
-    authorizeRoles("superadmin", "admin"),
+    authorizeRoles("superadmin", "admin", "cashier"),
     getTotalArrearsAllFamilies
 );
 
@@ -35,7 +35,7 @@ router.get(
 router.get(
     "/summary/:familyId",
     protect,
-    authorizeRoles("superadmin", "admin"),
+    authorizeRoles("superadmin", "admin", "cashier"),
     getPaymentSummary
 );
 
@@ -144,7 +144,7 @@ router.get("/monthly-role", protect, authorizeRoles("superadmin", "admin"), asyn
 router.post(
     "/",
     protect,
-    authorizeRoles("superadmin", "admin"),
+    authorizeRoles("superadmin", "admin", "cashier"),
     markPayment
 );
 
@@ -154,7 +154,7 @@ router.post(
 router.put(
     "/print/:id",
     protect,
-    authorizeRoles("superadmin", "admin"),
+    authorizeRoles("superadmin", "admin", "cashier"),
     markReceiptPrinted
 );
 
@@ -164,7 +164,7 @@ router.put(
 router.post(
     "/:id/send-sms",
     protect,
-    authorizeRoles("superadmin", "admin"),
+    authorizeRoles("superadmin", "admin", "cashier"),
     sendPaymentSMS
 );
 
@@ -174,7 +174,7 @@ router.post(
 router.patch(
     "/:id/toggle",
     protect,
-    authorizeRoles("superadmin", "admin"),
+    authorizeRoles("superadmin", "admin", "cashier"),
     togglePaymentStatus
 );
 
@@ -184,7 +184,7 @@ router.patch(
 router.get(
     "/:familyId/:year",
     protect,
-    authorizeRoles("superadmin", "admin"),
+    authorizeRoles("superadmin", "admin", "cashier"),
     getPayments
 );
 
@@ -194,7 +194,7 @@ router.get(
 router.delete(
     "/:id",
     protect,
-    authorizeRoles("superadmin", "admin"),
+    authorizeRoles("superadmin", "admin", "cashier"),
     deletePayment
 );
 

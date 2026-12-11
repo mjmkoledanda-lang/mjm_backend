@@ -47,10 +47,20 @@ const generateRefreshToken = (user) => {
 
 exports.createAdmin = async (req, res) => {
     try {
-        const { name, email, password, phone } = req.body;
+        const { name, email, password, phone, role } = req.body;
 
         if (!name || !email || !password) {
             return res.status(400).json({ message: "Name, email, and password are required" });
+        }
+
+        const allowedRoles = ["superadmin", "admin", "cashier"];
+        let assignedRole = "admin";
+
+        if (req.user?.role === "ultrasuperadmin" && role) {
+            if (!allowedRoles.includes(role)) {
+                return res.status(400).json({ message: "Invalid role selected" });
+            }
+            assignedRole = role;
         }
 
         const exists = await User.findOne({ email: email.toLowerCase().trim() });
@@ -73,7 +83,7 @@ exports.createAdmin = async (req, res) => {
             name: name.trim(),
             email: email.toLowerCase().trim(),
             password: hashed,
-            role: "admin",
+            role: assignedRole,
             phone: formattedPhone
         });
 
@@ -82,7 +92,7 @@ exports.createAdmin = async (req, res) => {
             action: "ADMIN_CREATED",
             category: "ADMIN",
             targetUser: createdAdmin,
-            message: `${req.user?.name || "Admin"} created admin ${createdAdmin.name} (${createdAdmin.email})`,
+            message: `${req.user?.name || "Admin"} created ${createdAdmin.role} ${createdAdmin.name} (${createdAdmin.email})`,
             details: { role: createdAdmin.role, phone: formattedPhone }
         });
 
@@ -621,5 +631,216 @@ exports.resetPassword = async (req, res) => {
 
     } catch (error) {
         res.status(500).json({ message: "Reset failed" });
+    }
+};
+
+// =======================
+// Forgot Password via Mobile OTP
+// =======================
+
+exports.forgotPasswordOTP = async (req, res) => {
+    try {
+        const { email } = req.body;
+
+        if (!email) {
+            return res.status(400).json({ message: "Email address is required" });
+        }
+
+        const user = await User.findOne({ email: email.toLowerCase().trim() });
+        if (!user) {
+            return res.status(404).json({ message: "No account found with this email address" });
+        }
+
+        if (user.isSuspended) {
+            return res.status(403).json({
+                message: "Your account has been suspended. Please contact the administrator."
+            });
+        }
+
+        if (!user.phone) {
+            return res.status(400).json({
+                message: "No mobile number is linked to this account. Please contact your administrator."
+            });
+        }
+
+        const otp = Math.floor(100000 + Math.random() * 900000).toString();
+        user.resetPasswordOtp = otp;
+        user.resetPasswordOtpExpires = new Date(Date.now() + 10 * 60 * 1000);
+        user.resetOtpAttempts = 0;
+        await user.save();
+
+        const masked = maskPhone(user.phone);
+
+        try {
+            await sendSMS(
+                user.phone,
+                `Your MJM Admin password reset OTP is ${otp}. Valid for 10 minutes. Do not share this code.`
+            );
+            console.log(`[AUTH RESET OTP] Password reset SMS dispatched to ${user.email} (${user.phone})`);
+        } catch (smsError) {
+            console.error(`[AUTH RESET OTP ERROR] SMS failed for ${user.phone}:`, smsError.message);
+            console.log(`[AUTH RESET OTP BACKUP] Temporary reset OTP for ${user.email}: ${otp}`);
+        }
+
+        res.json({
+            success: true,
+            phone: masked,
+            message: `A 6-digit password reset OTP has been sent via SMS to ${masked}.`
+        });
+    } catch (error) {
+        console.error("Forgot password OTP error:", error);
+        res.status(500).json({ message: "Failed to send password reset OTP" });
+    }
+};
+
+exports.resetPasswordWithOTP = async (req, res) => {
+    try {
+        const { email, otp, newPassword, confirmPassword } = req.body;
+
+        if (!email || !otp || !newPassword) {
+            return res.status(400).json({ message: "Email, OTP, and new password are required" });
+        }
+
+        if (confirmPassword !== undefined && newPassword !== confirmPassword) {
+            return res.status(400).json({ message: "New password and confirm password do not match" });
+        }
+
+        if (newPassword.length < 8) {
+            return res.status(400).json({ message: "New password must be at least 8 characters long" });
+        }
+
+        const user = await User.findOne({ email: email.toLowerCase().trim() });
+        if (!user) {
+            return res.status(404).json({ message: "User account not found" });
+        }
+
+        if (!user.resetPasswordOtp || !user.resetPasswordOtpExpires) {
+            return res.status(400).json({ message: "No active password reset OTP found. Please request a new OTP." });
+        }
+
+        if (Date.now() > new Date(user.resetPasswordOtpExpires).getTime()) {
+            user.resetPasswordOtp = null;
+            user.resetPasswordOtpExpires = null;
+            user.resetOtpAttempts = 0;
+            await user.save();
+            return res.status(400).json({ message: "Reset OTP has expired. Please request a new code." });
+        }
+
+        if (user.resetOtpAttempts >= 5) {
+            user.resetPasswordOtp = null;
+            user.resetPasswordOtpExpires = null;
+            user.resetOtpAttempts = 0;
+            await user.save();
+            return res.status(429).json({ message: "Too many incorrect OTP attempts. Please request a new code." });
+        }
+
+        if (user.resetPasswordOtp !== String(otp).trim()) {
+            user.resetOtpAttempts = (user.resetOtpAttempts || 0) + 1;
+            await user.save();
+            const remaining = 5 - user.resetOtpAttempts;
+            return res.status(400).json({
+                message: `Invalid OTP code. ${remaining > 0 ? remaining + " attempt(s) remaining." : "Please request a new code."}`
+            });
+        }
+
+        user.password = await bcrypt.hash(newPassword, 12);
+        user.resetPasswordOtp = null;
+        user.resetPasswordOtpExpires = null;
+        user.resetOtpAttempts = 0;
+        user.refreshToken = null;
+        await user.save();
+
+        await logActivity({
+            req,
+            user,
+            action: "PASSWORD_RESET_OTP",
+            category: "AUTH",
+            targetUser: user,
+            message: `${user.name} (${user.email}) reset their password via mobile OTP`
+        });
+
+        res.json({
+            success: true,
+            message: "Password reset successful. You can now login with your new password."
+        });
+    } catch (error) {
+        console.error("Reset password with OTP error:", error);
+        res.status(500).json({ message: "Failed to reset password" });
+    }
+};
+
+// =======================
+// Logged-in Profile & Change Password
+// =======================
+
+exports.getMe = async (req, res) => {
+    try {
+        const user = await User.findById(req.user._id).select("name email role phone createdAt");
+        if (!user) {
+            return res.status(404).json({ message: "User not found" });
+        }
+        res.json({
+            _id: user._id,
+            name: user.name,
+            email: user.email,
+            role: user.role,
+            phone: user.phone ? maskPhone(user.phone) : "",
+            createdAt: user.createdAt
+        });
+    } catch (error) {
+        res.status(500).json({ message: "Failed to load profile" });
+    }
+};
+
+exports.changePassword = async (req, res) => {
+    try {
+        const { currentPassword, newPassword, confirmPassword } = req.body;
+
+        if (!currentPassword || !newPassword || !confirmPassword) {
+            return res.status(400).json({
+                message: "Current password, new password, and confirm password are required"
+            });
+        }
+
+        if (newPassword !== confirmPassword) {
+            return res.status(400).json({
+                message: "New password and confirm password do not match"
+            });
+        }
+
+        if (newPassword.length < 8) {
+            return res.status(400).json({
+                message: "New password must be at least 8 characters long"
+            });
+        }
+
+        const user = await User.findById(req.user._id);
+        if (!user) {
+            return res.status(404).json({ message: "User not found" });
+        }
+
+        const isMatch = await bcrypt.compare(currentPassword, user.password);
+        if (!isMatch) {
+            return res.status(400).json({ message: "Current password is incorrect" });
+        }
+
+        user.password = await bcrypt.hash(newPassword, 12);
+        await user.save();
+
+        await logActivity({
+            req,
+            action: "PASSWORD_CHANGED",
+            category: "AUTH",
+            targetUser: user,
+            message: `${user.name} (${user.email}) changed their password`
+        });
+
+        res.json({
+            success: true,
+            message: "Password changed successfully"
+        });
+    } catch (error) {
+        console.error("Change password error:", error);
+        res.status(500).json({ message: "Failed to change password" });
     }
 };
