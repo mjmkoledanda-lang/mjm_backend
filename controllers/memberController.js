@@ -1,5 +1,6 @@
 const Member = require("../models/Member");
 const Family = require("../models/Family");
+const { logActivity, computeChanges } = require("../utils/activityLogger");
 
 // ==================================
 // CREATE MEMBER
@@ -60,6 +61,19 @@ exports.createMember = async (req, res) => {
         });
 
         await member.save();
+
+        await logActivity({
+            req,
+            action: "MEMBER_CREATED",
+            category: "FAMILY",
+            targetFamily: familyDoc,
+            message: `${req.user?.name || "Admin"} added member ${member.name || "Unnamed"} to Family ${familyDoc.familyId} (${familyDoc.headName})`,
+            details: {
+                memberName: member.name,
+                registerNumber: member.registerNumber,
+                relationship: member.relationship
+            }
+        });
 
         res.status(201).json(member);
 
@@ -153,17 +167,42 @@ exports.updateMember = async (req, res) => {
             }
         }
 
+        const existingMember = await Member.findById(req.params.id).lean();
+        if (!existingMember) {
+            return res.status(404).json({
+                message: "Member not found"
+            });
+        }
+
         const member = await Member.findByIdAndUpdate(
             req.params.id,
             updateData,
             { new: true, runValidators: true }
         );
 
-        if (!member) {
-            return res.status(404).json({
-                message: "Member not found"
-            });
-        }
+        const familyDoc = await Family.findById(member.family).lean();
+        const changes = computeChanges(existingMember, updateData, {
+            name: "Name",
+            registerNumber: "Register Number",
+            nic: "NIC",
+            phone: "Phone",
+            gender: "Gender",
+            maritalStatus: "Marital Status",
+            relationship: "Relationship",
+            occupation: "Occupation",
+            education: "Education",
+            dob: "Date of Birth",
+            dateOfBirth: "Date of Birth"
+        });
+
+        await logActivity({
+            req,
+            action: "MEMBER_UPDATED",
+            category: "FAMILY",
+            targetFamily: familyDoc,
+            message: `${req.user?.name || "Admin"} edited member ${member.name || "Unnamed"} in Family ${familyDoc?.familyId || "N/A"}`,
+            details: { memberName: member.name, changes }
+        });
 
         res.json(member);
 
@@ -188,6 +227,16 @@ exports.deleteMember = async (req, res) => {
                 message: "Member not found"
             });
         }
+
+        const familyDoc = await Family.findById(deleted.family).lean();
+        await logActivity({
+            req,
+            action: "MEMBER_DELETED",
+            category: "FAMILY",
+            targetFamily: familyDoc,
+            message: `${req.user?.name || "Admin"} deleted member ${deleted.name || "Unnamed"} from Family ${familyDoc?.familyId || "N/A"}`,
+            details: { memberName: deleted.name, registerNumber: deleted.registerNumber }
+        });
 
         res.json({
             message: "Member deleted successfully"

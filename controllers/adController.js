@@ -1,4 +1,5 @@
 const Advertisement = require("../models/Advertisement");
+const { logActivity } = require("../utils/activityLogger");
 
 // ==========================================
 // 1. GET PUBLIC ADS (FOR TV DISPLAY)
@@ -89,6 +90,14 @@ exports.saveSlotAd = async (req, res) => {
             message: `Advertisement for Slot ${slot} saved successfully`,
             data: ad
         });
+
+        await logActivity({
+            req,
+            action: "AD_SAVED",
+            category: "POST",
+            message: `${req.user?.name || "Admin"} saved TV Ad Slot ${slot} (${ad.title})`,
+            details: { slot, title: ad.title, sponsor: ad.sponsor, active: ad.active }
+        });
     } catch (error) {
         console.error("Error saving slot ad:", error);
         res.status(500).json({ success: false, message: error.message || "Failed to save advertisement" });
@@ -107,6 +116,14 @@ exports.toggleAdStatus = async (req, res) => {
 
         ad.active = !ad.active;
         await ad.save();
+
+        await logActivity({
+            req,
+            action: "AD_STATUS_TOGGLED",
+            category: "POST",
+            message: `${req.user?.name || "Admin"} ${ad.active ? "activated" : "hid"} TV Ad Slot ${ad.slot} (${ad.title})`,
+            details: { slot: ad.slot, active: ad.active }
+        });
 
         res.status(200).json({
             success: true,
@@ -127,6 +144,14 @@ exports.deleteAd = async (req, res) => {
         if (!ad) {
             return res.status(404).json({ success: false, message: "Advertisement not found" });
         }
+
+        await logActivity({
+            req,
+            action: "AD_DELETED",
+            category: "POST",
+            message: `${req.user?.name || "Admin"} deleted TV Ad Slot ${ad.slot} (${ad.title})`,
+            details: { slot: ad.slot, title: ad.title }
+        });
 
         res.status(200).json({ success: true, message: `Slot ${ad.slot} ad removed` });
     } catch (error) {

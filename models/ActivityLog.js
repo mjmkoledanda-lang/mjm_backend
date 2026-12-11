@@ -9,7 +9,7 @@ const activityLogSchema = new mongoose.Schema(
         },
         category: {
             type: String,
-            enum: ["PAYMENT", "SMS", "FAMILY", "ADMIN", "OTHER"],
+            enum: ["AUTH", "PAYMENT", "ACCOUNTS", "FAMILY", "SMS", "ADMIN", "MEAL", "NASHA", "POST", "OTHER"],
             default: "OTHER",
             index: true
         },

@@ -1,6 +1,7 @@
 const express = require("express");
 const router = express.Router();
 const Post = require("../models/Post");
+const { logActivity, computeChanges } = require("../utils/activityLogger");
 
 // ✅ Cloudinary upload
 const upload = require("../config/multerCloudinary");
@@ -18,6 +19,14 @@ router.post("/", upload.array("images", 5), async (req, res) => {
             content: req.body.content,
             images: imageUrls,
             type: req.body.type || "post" // ✅ DEFAULT FIXED
+        });
+
+        await logActivity({
+            req,
+            action: "POST_CREATED",
+            category: "POST",
+            message: `Created ${post.type}: "${post.title}"`,
+            details: { type: post.type, title: post.title, imagesCount: imageUrls.length }
         });
 
         res.json(post);
@@ -49,12 +58,27 @@ router.put("/:id", upload.array("images", 5), async (req, res) => {
             imageUrls = [...post.images, ...newImages];
         }
 
+        const existingPost = { title: post.title, content: post.content, type: post.type };
+
         post.title = req.body.title || post.title;
         post.content = req.body.content || post.content;
         post.type = req.body.type || post.type;
         post.images = imageUrls;
 
         const updatedPost = await post.save();
+
+        const changes = computeChanges(
+            existingPost,
+            { title: updatedPost.title, content: updatedPost.content, type: updatedPost.type },
+            { title: "Title", content: "Content", type: "Type" }
+        );
+        await logActivity({
+            req,
+            action: "POST_UPDATED",
+            category: "POST",
+            message: `Updated ${updatedPost.type}: "${updatedPost.title}"`,
+            details: { changes }
+        });
 
         res.json(updatedPost);
 
@@ -70,7 +94,16 @@ router.put("/:id", upload.array("images", 5), async (req, res) => {
 // ============================
 router.delete("/:id", async (req, res) => {
     try {
-        await Post.findByIdAndDelete(req.params.id);
+        const deleted = await Post.findByIdAndDelete(req.params.id);
+        if (deleted) {
+            await logActivity({
+                req,
+                action: "POST_DELETED",
+                category: "POST",
+                message: `Deleted ${deleted.type}: "${deleted.title}"`,
+                details: { type: deleted.type, title: deleted.title }
+            });
+        }
         res.json({ message: "Deleted successfully" });
     } catch (err) {
         res.status(500).json({ message: err.message });

@@ -3,6 +3,7 @@ const router = express.Router();
 const Expense = require("../models/Expense");
 const { protect } = require("../middleware/authMiddleware");
 const { authorizeRoles } = require("../middleware/roleMiddleware");
+const { logActivity, computeChanges } = require("../utils/activityLogger");
 
 // All expense operations require an authorized admin session
 router.use(protect);
@@ -22,6 +23,15 @@ router.post("/", async (req, res) => {
         });
 
         await expense.save();
+
+        await logActivity({
+            req,
+            action: "EXPENSE_ADDED",
+            category: "ACCOUNTS",
+            amount: Number(expense.amount) || 0,
+            message: `${req.user?.name || "Admin"} added expense "${expense.description}" (Rs. ${Number(expense.amount || 0).toLocaleString()})`,
+            details: { description: expense.description, amount: expense.amount }
+        });
 
         res.json(expense);
 
@@ -44,6 +54,7 @@ router.put("/:id", async (req, res) => {
 
     try {
 
+        const existing = await Expense.findById(req.params.id).lean();
         const expense = await Expense.findByIdAndUpdate(
             req.params.id,
             {
@@ -52,6 +63,22 @@ router.put("/:id", async (req, res) => {
             },
             { new: true }
         );
+
+        if (expense) {
+            const changes = computeChanges(
+                existing,
+                { description: req.body.description, amount: req.body.amount },
+                { description: "Description", amount: "Amount" }
+            );
+            await logActivity({
+                req,
+                action: "EXPENSE_UPDATED",
+                category: "ACCOUNTS",
+                amount: Number(expense.amount) || 0,
+                message: `${req.user?.name || "Admin"} edited expense "${expense.description}" (Rs. ${Number(expense.amount || 0).toLocaleString()})`,
+                details: { changes }
+            });
+        }
 
         res.json(expense);
 
@@ -74,7 +101,18 @@ router.delete("/:id", async (req, res) => {
 
     try {
 
-        await Expense.findByIdAndDelete(req.params.id);
+        const deleted = await Expense.findByIdAndDelete(req.params.id);
+
+        if (deleted) {
+            await logActivity({
+                req,
+                action: "EXPENSE_DELETED",
+                category: "ACCOUNTS",
+                amount: Number(deleted.amount) || 0,
+                message: `${req.user?.name || "Admin"} deleted expense "${deleted.description}" (Rs. ${Number(deleted.amount || 0).toLocaleString()})`,
+                details: { description: deleted.description, amount: deleted.amount }
+            });
+        }
 
         res.json({
             message: "Expense deleted successfully"

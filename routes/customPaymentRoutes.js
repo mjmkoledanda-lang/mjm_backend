@@ -3,6 +3,7 @@ const router = express.Router();
 const CustomPayment = require("../models/CustomPayment");
 const { protect } = require("../middleware/authMiddleware");
 const { authorizeRoles } = require("../middleware/roleMiddleware");
+const { logActivity, computeChanges } = require("../utils/activityLogger");
 
 router.use(protect);
 router.use(authorizeRoles("superadmin", "admin", "cashier"));
@@ -44,6 +45,20 @@ router.post("/", async (req, res) => {
         });
 
         await payment.save();
+
+        await logActivity({
+            req,
+            action: "CUSTOM_PAYMENT_ADDED",
+            category: "PAYMENT",
+            amount: payment.amount,
+            message: `${req.user?.name || "Admin"} recorded ${payment.type} payment (Receipt #${payment.receiptNo}) for ${payment.familyId ? `Family ${payment.familyId} (${payment.headName})` : payment.name || "Walk-in Donor"} — Rs. ${Number(payment.amount || 0).toLocaleString()}`,
+            details: {
+                receiptNo: payment.receiptNo,
+                type: payment.type,
+                familyId: payment.familyId || undefined,
+                donorName: payment.headName || payment.name || undefined
+            }
+        });
 
         res.json(payment);
 
@@ -117,6 +132,7 @@ router.put("/:id", async (req, res) => {
 
     try {
 
+        const existing = await CustomPayment.findById(req.params.id).lean();
         const updatedPayment = await CustomPayment.findByIdAndUpdate(
             req.params.id,
             {
@@ -125,6 +141,22 @@ router.put("/:id", async (req, res) => {
             },
             { new: true }
         );
+
+        if (updatedPayment) {
+            const changes = computeChanges(
+                existing,
+                { type: req.body.type, amount: req.body.amount },
+                { type: "Payment Type", amount: "Amount" }
+            );
+            await logActivity({
+                req,
+                action: "CUSTOM_PAYMENT_UPDATED",
+                category: "PAYMENT",
+                amount: Number(updatedPayment.amount) || 0,
+                message: `${req.user?.name || "Admin"} edited custom payment #${updatedPayment.receiptNo} (${updatedPayment.type})`,
+                details: { receiptNo: updatedPayment.receiptNo, changes }
+            });
+        }
 
         res.json(updatedPayment);
 
@@ -147,7 +179,18 @@ router.delete("/:id", async (req, res) => {
 
     try {
 
-        await CustomPayment.findByIdAndDelete(req.params.id);
+        const deleted = await CustomPayment.findByIdAndDelete(req.params.id);
+
+        if (deleted) {
+            await logActivity({
+                req,
+                action: "CUSTOM_PAYMENT_DELETED",
+                category: "PAYMENT",
+                amount: Number(deleted.amount) || 0,
+                message: `${req.user?.name || "Admin"} deleted custom payment #${deleted.receiptNo} (${deleted.type}, Rs. ${Number(deleted.amount || 0).toLocaleString()})`,
+                details: { receiptNo: deleted.receiptNo, type: deleted.type }
+            });
+        }
 
         res.json({
             message: "Payment deleted successfully"

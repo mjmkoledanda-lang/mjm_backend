@@ -1,4 +1,5 @@
 const Qurban = require("../models/Qurban");
+const { logActivity } = require("../utils/activityLogger");
 
 exports.getQurbanStatus = async (req, res) => {
 
@@ -34,6 +35,14 @@ exports.takeQurban = async (req, res) => {
             year,
             taken: true,
             takenDate: new Date()
+        });
+
+        await logActivity({
+            req,
+            action: "QURBAN_ISSUED",
+            category: "OTHER",
+            message: `${req.user?.name || "Admin"} issued Qurban to Family ${req.body.familyId} (${year})`,
+            details: { familyId: req.body.familyId, year }
         });
 
         res.json("Qurban given");

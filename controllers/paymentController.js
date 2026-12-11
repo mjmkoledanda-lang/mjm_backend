@@ -96,6 +96,170 @@ exports.markPayment = async (req, res) => {
 
 
 // ================================
+// BULK MARK PAYMENTS (SINGLE LOG)
+// ================================
+exports.markBulkPayments = async (req, res) => {
+    try {
+        const { nic, family, months } = req.body;
+
+        if ((!nic && !family) || !Array.isArray(months) || months.length === 0) {
+            return res.status(400).json({
+                message: "NIC or Family, and a non-empty months array are required"
+            });
+        }
+
+        let familyData;
+        if (nic) {
+            const cleanNIC = nic.trim().toUpperCase();
+            familyData = await Family.findOne({
+                nic: { $regex: `^${cleanNIC}$`, $options: "i" }
+            });
+        }
+        if (!familyData && family) {
+            familyData = await Family.findById(family);
+        }
+        if (!familyData) {
+            return res.status(404).json({ message: "Family not found" });
+        }
+
+        const amountNum = Number(familyData.monthlyAmount || 0);
+
+        // Deduplicate & sort chronologically
+        const seen = new Set();
+        const sortedItems = [];
+        for (const item of months) {
+            const y = Number(item.year);
+            const m = Number(item.month);
+            if (!y || !m || m < 1 || m > 12) continue;
+            const key = `${y}_${m}`;
+            if (!seen.has(key)) {
+                seen.add(key);
+                sortedItems.push({ year: y, month: m });
+            }
+        }
+        sortedItems.sort((a, b) => (a.year - b.year) || (a.month - b.month));
+
+        if (sortedItems.length === 0) {
+            return res.status(400).json({ message: "No valid months provided" });
+        }
+
+        const results = [];
+        const now = new Date();
+
+        for (const { year: yearNum, month: monthNum } of sortedItems) {
+            let payment = await Payment.findOne({
+                family: familyData._id,
+                year: yearNum,
+                month: monthNum
+            });
+
+            if (payment) {
+                payment.paidDate = now;
+                if (!payment.amount || payment.amount <= 0) {
+                    payment.amount = amountNum;
+                }
+                payment.collectedBy = req.user._id;
+                await payment.save();
+            } else {
+                payment = await Payment.create({
+                    family: familyData._id,
+                    year: yearNum,
+                    month: monthNum,
+                    amount: amountNum,
+                    paidDate: now,
+                    receiptPrinted: false,
+                    collectedBy: req.user._id
+                });
+            }
+            results.push(payment);
+        }
+
+        const totalAmount = results.reduce((sum, p) => sum + Number(p.amount || 0), 0);
+        const paidMonths = sortedItems.map(
+            ({ year, month }) => `${MONTH_NAMES[month - 1] || month} ${year}`
+        );
+
+        res.status(200).json(results);
+
+        const isBulk = results.length > 1;
+        const rangeLabel = isBulk
+            ? `${paidMonths[0]} - ${paidMonths[paidMonths.length - 1]}`
+            : paidMonths[0];
+
+        await logActivity({
+            req,
+            action: isBulk ? "PAYMENT_BULK_MARKED" : "PAYMENT_MARKED",
+            category: "PAYMENT",
+            targetFamily: familyData,
+            amount: totalAmount,
+            message: isBulk
+                ? `${req.user?.name || "Admin"} marked ${results.length} months paid (${rangeLabel}) for Family ${familyData.familyId} (${familyData.headName}) — Rs. ${totalAmount.toLocaleString()}`
+                : `${req.user?.name || "Admin"} marked ${paidMonths[0]} as paid for Family ${familyData.familyId} (${familyData.headName})`,
+            details: {
+                monthsCount: results.length,
+                paidMonths,
+                totalAmount
+            }
+        });
+
+    } catch (error) {
+        console.error("BULK MARK PAYMENT ERROR:", error);
+        res.status(500).json({ message: error.message });
+    }
+};
+
+
+// ================================
+// BULK DELETE PAYMENTS (SINGLE LOG)
+// ================================
+exports.deleteBulkPayments = async (req, res) => {
+    try {
+        const { paymentIds } = req.body;
+        if (!Array.isArray(paymentIds) || paymentIds.length === 0) {
+            return res.status(400).json({ message: "paymentIds array is required" });
+        }
+
+        const payments = await Payment.find({ _id: { $in: paymentIds } })
+            .populate("family")
+            .sort({ year: 1, month: 1 });
+
+        if (payments.length === 0) {
+            return res.json({ message: "Payments removed", deletedCount: 0 });
+        }
+
+        await Payment.deleteMany({ _id: { $in: paymentIds } });
+
+        const fam = payments[0].family;
+        const totalAmount = payments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
+        const removedMonths = payments.map(
+            p => `${MONTH_NAMES[p.month - 1] || p.month} ${p.year}`
+        );
+
+        await logActivity({
+            req,
+            action: payments.length > 1 ? "PAYMENT_BULK_DELETED" : "PAYMENT_DELETED",
+            category: "PAYMENT",
+            targetFamily: fam || null,
+            amount: totalAmount,
+            message: payments.length > 1
+                ? `${req.user?.name || "Admin"} removed ${payments.length} payments (${removedMonths[0]} - ${removedMonths[removedMonths.length - 1]}) for Family ${fam?.familyId || "N/A"} (${fam?.headName || "N/A"})`
+                : `${req.user?.name || "Admin"} removed payment ${removedMonths[0]} for Family ${fam?.familyId || "N/A"} (${fam?.headName || "N/A"})`,
+            details: {
+                monthsCount: payments.length,
+                paidMonths: removedMonths,
+                totalAmount
+            }
+        });
+
+        res.json({ message: "Payments removed", deletedCount: payments.length });
+    } catch (error) {
+        console.error("BULK DELETE PAYMENT ERROR:", error);
+        res.status(500).json({ message: error.message });
+    }
+};
+
+
+// ================================
 // TOGGLE PAYMENT STATUS
 // ================================
 exports.togglePaymentStatus = async (req, res) => {
@@ -568,15 +732,15 @@ Jazakallah Khair.`;
 
                 await sendSMS(phone, message);
 
-            await logActivity({
-                req,
-                action: "SMS_PAYMENT_RECEIPT",
-                category: "SMS",
-                targetFamily: family,
-                amount,
-                message: `${req.user?.name || "Admin"} printed receipt & sent SMS to Family ${family.familyId} (${family.headName}) for ${paidFor}`,
-                details: { phone, paidFor, months, year }
-            });
+                await logActivity({
+                    req,
+                    action: "SMS_ARREARS_REMINDER",
+                    category: "SMS",
+                    targetFamily: family,
+                    amount: totalArrears,
+                    message: `${req.user?.name || "Admin"} sent arrears SMS to Family ${family.familyId} (${family.headName}) — Rs. ${totalArrears.toLocaleString()}`,
+                    details: { phone, totalArrears }
+                });
 
                 sent++;
 

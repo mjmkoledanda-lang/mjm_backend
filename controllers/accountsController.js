@@ -2,6 +2,7 @@ const Payment = require("../models/Payment");
 const Income = require("../models/Income");
 const Expense = require("../models/Expense");
 const AccountAdjustment = require("../models/AccountAdjustment");
+const { logActivity } = require("../utils/activityLogger");
 
 exports.getAccounts = async (req, res) => {
     try {
@@ -223,6 +224,8 @@ exports.updatePaymentAccount = async (req, res) => {
             return res.status(400).json({ message: "Date is required" });
         }
 
+        const existing = await AccountAdjustment.findOne({ date }).lean();
+
         const adj = await AccountAdjustment.findOneAndUpdate(
             { date },
             {
@@ -233,6 +236,30 @@ exports.updatePaymentAccount = async (req, res) => {
             },
             { upsert: true, new: true }
         );
+
+        await logActivity({
+            req,
+            action: "ACCOUNT_PAYMENT_UPDATED",
+            category: "ACCOUNTS",
+            amount: adj.amount,
+            message: `${req.user?.name || "Admin"} edited cashbook monthly payment for ${date} (${adj.description}: Rs. ${adj.amount.toLocaleString()})`,
+            details: {
+                date,
+                changes: [
+                    ...(existing && existing.description !== adj.description
+                        ? [{ field: "description", label: "Description", from: existing.description || "(empty)", to: adj.description }]
+                        : !existing
+                            ? [{ field: "description", label: "Description", from: "(raw)", to: adj.description }]
+                            : []),
+                    {
+                        field: "amount",
+                        label: "Amount",
+                        from: existing ? existing.amount : "(raw)",
+                        to: adj.amount
+                    }
+                ]
+            }
+        });
 
         res.json({
             success: true,
@@ -258,6 +285,8 @@ exports.deletePaymentAccount = async (req, res) => {
             return res.status(400).json({ message: "Date is required" });
         }
 
+        const existing = await AccountAdjustment.findOne({ date }).lean();
+
         const adj = await AccountAdjustment.findOneAndUpdate(
             { date },
             {
@@ -268,6 +297,19 @@ exports.deletePaymentAccount = async (req, res) => {
             },
             { upsert: true, new: true }
         );
+
+        await logActivity({
+            req,
+            action: "ACCOUNT_PAYMENT_DELETED",
+            category: "ACCOUNTS",
+            amount: existing?.amount,
+            message: `${req.user?.name || "Admin"} removed cashbook monthly payment for ${date}`,
+            details: {
+                date,
+                previousDescription: existing?.description || "Monthly Payment",
+                previousAmount: existing?.amount ?? 0
+            }
+        });
 
         res.json({
             success: true,

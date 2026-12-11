@@ -6,6 +6,8 @@ const Payment = require("../models/Payment");
 
 const {
     markPayment,
+    markBulkPayments,
+    deleteBulkPayments,
     getPayments,
     deletePayment,
     markReceiptPrinted,
@@ -146,6 +148,20 @@ router.post(
     protect,
     authorizeRoles("superadmin", "admin", "cashier"),
     markPayment
+);
+
+router.post(
+    "/bulk",
+    protect,
+    authorizeRoles("superadmin", "admin", "cashier"),
+    markBulkPayments
+);
+
+router.post(
+    "/bulk-delete",
+    protect,
+    authorizeRoles("superadmin", "admin", "cashier"),
+    deleteBulkPayments
 );
 
 // ==============================

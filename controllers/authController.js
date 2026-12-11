@@ -343,6 +343,16 @@ exports.verifyLoginOTP = async (req, res) => {
             sameSite: process.env.NODE_ENV === "production" ? "none" : "lax"
         });
 
+        await logActivity({
+            req,
+            user,
+            action: "AUTH_LOGIN",
+            category: "AUTH",
+            targetUser: user,
+            message: `${user.name} (${user.email}) logged in`,
+            details: { role: user.role }
+        });
+
         res.json({
             accessToken,
             name: user.name,
@@ -479,15 +489,34 @@ exports.updateAdminPhone = async (req, res) => {
             return res.status(400).json({ message: "Invalid phone number format. Must be a valid Sri Lankan mobile number." });
         }
 
+        const existing = await User.findById(adminId).select("name email role phone");
+        if (!existing) {
+            return res.status(404).json({ message: "Admin not found" });
+        }
+
         const updated = await User.findByIdAndUpdate(
             adminId,
             { phone: formatted },
             { new: true }
         ).select("name email role phone");
 
-        if (!updated) {
-            return res.status(404).json({ message: "Admin not found" });
-        }
+        await logActivity({
+            req,
+            action: "ADMIN_PHONE_UPDATED",
+            category: "ADMIN",
+            targetUser: updated,
+            message: `${req.user?.name || "Admin"} updated phone for ${updated.name} (${updated.email})`,
+            details: {
+                changes: [
+                    {
+                        field: "phone",
+                        label: "Phone",
+                        from: existing.phone || "(empty)",
+                        to: formatted
+                    }
+                ]
+            }
+        });
 
         res.json({ success: true, message: "Admin contact phone updated successfully", admin: updated });
     } catch (error) {
@@ -539,13 +568,43 @@ exports.refreshToken = async (req, res) => {
 exports.logoutUser = async (req, res) => {
     try {
         const token = req.cookies.refreshToken;
+        let loggedOutUser = null;
 
         if (token) {
             const user = await User.findOne({ refreshToken: token });
             if (user) {
+                loggedOutUser = user;
                 user.refreshToken = null;
                 await user.save();
             }
+        }
+
+        if (!loggedOutUser && req.headers.authorization?.startsWith("Bearer ")) {
+            try {
+                const accessToken = req.headers.authorization.split(" ")[1];
+                const decoded = jwt.verify(accessToken, process.env.JWT_SECRET);
+                if (decoded?.id) {
+                    loggedOutUser = await User.findById(decoded.id);
+                    if (loggedOutUser) {
+                        loggedOutUser.refreshToken = null;
+                        await loggedOutUser.save();
+                    }
+                }
+            } catch {
+                // Ignore expired/invalid access token during logout
+            }
+        }
+
+        if (loggedOutUser) {
+            await logActivity({
+                req,
+                user: loggedOutUser,
+                action: "AUTH_LOGOUT",
+                category: "AUTH",
+                targetUser: loggedOutUser,
+                message: `${loggedOutUser.name} (${loggedOutUser.email}) logged out`,
+                details: { role: loggedOutUser.role }
+            });
         }
 
         res.clearCookie("refreshToken", {
@@ -626,6 +685,15 @@ exports.resetPassword = async (req, res) => {
         user.resetPasswordExpire = undefined;
 
         await user.save();
+
+        await logActivity({
+            req,
+            user,
+            action: "PASSWORD_RESET",
+            category: "AUTH",
+            targetUser: user,
+            message: `${user.name} (${user.email}) reset their password`
+        });
 
         res.json({ message: "Password reset successful" });
 

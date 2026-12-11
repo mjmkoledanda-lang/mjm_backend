@@ -1,5 +1,6 @@
 const Kanji = require("../models/Kanji");
 const { getNoambuNumber } = require("../utils/noambuCalculator");
+const { logActivity } = require("../utils/activityLogger");
 
 exports.getKanjiStatus = async (req, res) => {
 
@@ -37,6 +38,14 @@ exports.takeKanji = async (req, res) => {
             noambuNumber: getNoambuNumber(),
             taken: true,
             takenTime: new Date()
+        });
+
+        await logActivity({
+            req,
+            action: "KANJI_ISSUED",
+            category: "OTHER",
+            message: `${req.user?.name || "Admin"} issued Kanji to Family ${req.body.familyId}`,
+            details: { familyId: req.body.familyId, date: today, noambuNumber: getNoambuNumber() }
         });
 
         res.json("Kanji given");

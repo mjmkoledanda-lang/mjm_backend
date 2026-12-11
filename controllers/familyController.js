@@ -2,7 +2,39 @@ const Family = require("../models/Family");
 const Member = require("../models/Member");
 const QRCode = require("qrcode");
 const { v4: uuidv4 } = require("uuid");
-const { logActivity } = require("../utils/activityLogger");
+const { logActivity, computeChanges } = require("../utils/activityLogger");
+
+const FAMILY_FIELD_LABELS = {
+    familyId: "Family ID",
+    headTitle: "Title",
+    headName: "Head Name",
+    nic: "NIC",
+    phone: "Phone",
+    whatsapp: "WhatsApp",
+    email: "Email",
+    address: "Address",
+    houseNumber: "House Number",
+    lane: "Lane / Street",
+    headGender: "Gender",
+    headMaritalStatus: "Marital Status",
+    headDateOfBirth: "Date of Birth",
+    headOccupation: "Occupation",
+    headEducation: "Education",
+    headDisability: "Disability",
+    headDisabilityType: "Disability Type",
+    headDisabilityDetails: "Disability Details",
+    monthlyAmount: "Monthly Amount",
+    manualArrears: "Manual Arrears",
+    houseOwnership: "House Ownership",
+    waterSupply: "Water Supply",
+    electricity: "Electricity",
+    toiletFacility: "Toilet Facility",
+    incomeSource: "Income Source",
+    monthlyIncome: "Monthly Income",
+    zakatEligible: "Zakat Eligible",
+    samurdhi: "Samurdhi",
+    notes: "Notes"
+};
 
 
 
@@ -374,25 +406,31 @@ exports.updateFamily = async (req, res) => {
             updateData.headDateOfBirth = updateData.headDateOfBirth ? new Date(updateData.headDateOfBirth) : null;
         }
 
+        const existingFamily = await Family.findById(req.params.id).lean();
+        if (!existingFamily) {
+            return res.status(404).json({
+                message: "Family not found"
+            });
+        }
+
         const family = await Family.findByIdAndUpdate(
             req.params.id,
             updateData,
             { new: true }
         );
 
-        if (!family) {
-            return res.status(404).json({
-                message: "Family not found"
-            });
-        }
+        const changes = computeChanges(existingFamily, updateData, FAMILY_FIELD_LABELS);
+        const changeSummary = changes.length > 0
+            ? changes.map(c => `${c.label}: ${c.from} → ${c.to}`).join(", ")
+            : "No field values changed";
 
         await logActivity({
             req,
             action: "FAMILY_UPDATED",
             category: "FAMILY",
             targetFamily: family,
-            message: `${req.user?.name || "Admin"} edited family ${family.familyId} (${family.headName})`,
-            details: { updatedFields: Object.keys(updateData) }
+            message: `${req.user?.name || "Admin"} edited family ${family.familyId} (${family.headName}) — ${changeSummary}`,
+            details: { changes }
         });
 
         res.json(family);
