@@ -9,6 +9,13 @@ const familySchema = new mongoose.Schema({
 
     },
 
+    oldNumber: {
+        type: String,
+        trim: true,
+        uppercase: true,
+        index: true
+    },
+
 
 
     headTitle: {
@@ -125,5 +132,10 @@ const familySchema = new mongoose.Schema({
     }
 
 }, { timestamps: true });
+
+familySchema.index({ headName: 1 });
+familySchema.index({ nic: 1 });
+familySchema.index({ phone: 1 });
+familySchema.index({ houseNumber: 1 });
 
 module.exports = mongoose.model("Family", familySchema);

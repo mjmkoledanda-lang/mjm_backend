@@ -6,6 +6,7 @@ const { logActivity, computeChanges } = require("../utils/activityLogger");
 
 const FAMILY_FIELD_LABELS = {
     familyId: "Family ID",
+    oldNumber: "Old Number",
     headTitle: "Title",
     headName: "Head Name",
     nic: "NIC",
@@ -38,13 +39,11 @@ const FAMILY_FIELD_LABELS = {
 
 
 
-// ============================
-// CREATE FAMILY
-// ============================
-
-
-
-
+const normalizeOldNumber = (val) => {
+    const trimmed = String(val || "").trim().toUpperCase();
+    if (!trimmed || trimmed === "O") return "";
+    return trimmed.startsWith("O") ? trimmed : `O${trimmed}`;
+};
 
 // ============================
 // CREATE FAMILY
@@ -65,6 +64,10 @@ exports.createFamily = async (req, res) => {
         // remove empty enum
         if (rest.headMaritalStatus === "") {
             delete rest.headMaritalStatus;
+        }
+
+        if (rest.oldNumber !== undefined) {
+            rest.oldNumber = normalizeOldNumber(rest.oldNumber);
         }
 
         // check duplicate familyId
@@ -282,27 +285,35 @@ exports.searchFamilies = async (req, res) => {
 
         const escapedKeyword = keyword.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
         const regex = new RegExp(escapedKeyword, "i");
+        const searchSelect = "familyId oldNumber headTitle headName nic houseNumber address phone";
 
-        // 1. Search Families by familyId, headName, nic, houseNumber, address, phone
-        const familiesDirect = await Family.find({
-            $or: [
-                { familyId: regex },
-                { headName: regex },
-                { nic: regex },
-                { houseNumber: regex },
-                { address: regex },
-                { phone: regex }
-            ]
-        }).lean();
-
-        // 2. Search Members by name, registerNumber, nic
-        const matchingMembers = await Member.find({
-            $or: [
-                { name: regex },
-                { registerNumber: regex },
-                { nic: regex }
-            ]
-        }).select("family name registerNumber").lean();
+        // 1 & 2. Search Families (including oldNumber) and Members in parallel
+        const [familiesDirect, matchingMembers] = await Promise.all([
+            Family.find({
+                $or: [
+                    { familyId: regex },
+                    { oldNumber: regex },
+                    { headName: regex },
+                    { nic: regex },
+                    { houseNumber: regex },
+                    { address: regex },
+                    { phone: regex }
+                ]
+            })
+                .select(searchSelect)
+                .limit(30)
+                .lean(),
+            Member.find({
+                $or: [
+                    { name: regex },
+                    { registerNumber: regex },
+                    { nic: regex }
+                ]
+            })
+                .select("family name registerNumber")
+                .limit(40)
+                .lean()
+        ]);
 
         const memberByFamilyId = {};
         const memberFamilyIds = [];
@@ -322,7 +333,7 @@ exports.searchFamilies = async (req, res) => {
 
         // 3. Find families of matching members that weren't found directly
         const familiesFromMembers = memberFamilyIds.length > 0
-            ? await Family.find({ _id: { $in: memberFamilyIds } }).lean()
+            ? await Family.find({ _id: { $in: memberFamilyIds } }).select(searchSelect).limit(30).lean()
             : [];
 
         // 4. Merge all families into a map
@@ -353,29 +364,39 @@ exports.searchFamilies = async (req, res) => {
 
         const allFamilies = Array.from(familyMap.values());
 
-        // 5. Smart sort:
-        // Priority 1: Exact or startsWith match on familyId or headName
-        // Priority 2: Word boundary match on headName
-        // Priority 3: Substring match
-        // Tie-breaker: Natural sort on familyId
+        // 5. Smart sort: best match on top
         const upperQuery = keyword.toUpperCase();
+        const escapedForWord = upperQuery.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const wordRegex = new RegExp(`\\b${escapedForWord}`);
+
+        const getMatchScore = (f) => {
+            const id = String(f.familyId || "").toUpperCase();
+            const oldNo = String(f.oldNumber || "").toUpperCase();
+            const head = String(f.headName || "").toUpperCase();
+            const nic = String(f.nic || "").toUpperCase();
+            const phone = String(f.phone || "").toUpperCase();
+            const house = String(f.houseNumber || "").toUpperCase();
+
+            if (id === upperQuery || oldNo === upperQuery || head === upperQuery) return 100;
+            if (id.startsWith(upperQuery) || oldNo.startsWith(upperQuery)) return 90;
+            if (head.startsWith(upperQuery)) return 80;
+            if (wordRegex.test(head)) return 70;
+            if (nic === upperQuery || phone === upperQuery || house === upperQuery) return 65;
+            if (id.includes(upperQuery) || oldNo.includes(upperQuery) || head.includes(upperQuery)) return 50;
+            if (nic.includes(upperQuery) || phone.includes(upperQuery) || house.includes(upperQuery)) return 40;
+            return 20;
+        };
 
         allFamilies.sort((a, b) => {
+            const scoreDiff = getMatchScore(b) - getMatchScore(a);
+            if (scoreDiff !== 0) return scoreDiff;
+
             const idA = String(a.familyId || "").toUpperCase();
             const idB = String(b.familyId || "").toUpperCase();
-            const headA = String(a.headName || "").toUpperCase();
-            const headB = String(b.headName || "").toUpperCase();
-
-            const aStarts = idA.startsWith(upperQuery) || headA.startsWith(upperQuery);
-            const bStarts = idB.startsWith(upperQuery) || headB.startsWith(upperQuery);
-
-            if (aStarts && !bStarts) return -1;
-            if (!aStarts && bStarts) return 1;
-
             return idA.localeCompare(idB, undefined, { numeric: true, sensitivity: "base" });
         });
 
-        res.json(allFamilies);
+        res.json(allFamilies.slice(0, 30));
 
     } catch (error) {
         console.error("Search Families Error:", error);
@@ -401,6 +422,10 @@ exports.updateFamily = async (req, res) => {
 
         if (updateData.headMaritalStatus === "")
             delete updateData.headMaritalStatus;
+
+        if (updateData.oldNumber !== undefined) {
+            updateData.oldNumber = normalizeOldNumber(updateData.oldNumber);
+        }
 
         if (updateData.headDateOfBirth !== undefined) {
             updateData.headDateOfBirth = updateData.headDateOfBirth ? new Date(updateData.headDateOfBirth) : null;
@@ -493,7 +518,7 @@ exports.getLastFamily = async (req, res) => {
         const lastFamily = await Family
             .findOne()
             .sort({ createdAt: -1 })
-            .select("familyId headName");
+            .select("familyId oldNumber headName");
 
         res.json(lastFamily);
 

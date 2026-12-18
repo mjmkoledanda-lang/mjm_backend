@@ -72,4 +72,9 @@ const memberSchema = new mongoose.Schema({
 
 }, { timestamps: true });
 
+memberSchema.index({ family: 1 });
+memberSchema.index({ name: 1 });
+memberSchema.index({ registerNumber: 1 });
+memberSchema.index({ nic: 1 });
+
 module.exports = mongoose.model("Member", memberSchema);

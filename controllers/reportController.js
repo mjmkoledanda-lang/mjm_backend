@@ -15,7 +15,7 @@ exports.getMonthlyReport = async (req, res) => {
 
         // 1️⃣ Get families (lean = faster)
         const families = await Family.find()
-            .select("familyId headName headTitle monthlyAmount manualArrears")
+            .select("familyId oldNumber headName headTitle monthlyAmount manualArrears")
             .lean()
             .sort({ familyId: 1 });
 
