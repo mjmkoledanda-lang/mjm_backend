@@ -91,6 +91,19 @@ const {
     startMealReminderScheduler,
 } = require("./services/mealScheduler");
 
+const {
+    startPrayerSyncScheduler,
+} = require("./services/prayerScheduler");
+
+const prayerRoutes =
+    require("./routes/prayerRoutes");
+
+const mosqueContentRoutes =
+    require("./routes/mosqueContentRoutes");
+
+const subscriptionRoutes =
+    require("./routes/subscriptionRoutes");
+
 // =====================================================
 // NASHA ROUTES
 // =====================================================
@@ -490,6 +503,25 @@ app.use(
 );
 
 // =====================================================
+// ACJU PRAYER TIMES, MOSQUE CONTENT & SUBSCRIPTIONS
+// =====================================================
+
+app.use(
+    "/api/prayer-times",
+    prayerRoutes
+);
+
+app.use(
+    "/api/mosque-content",
+    mosqueContentRoutes
+);
+
+app.use(
+    "/api/subscriptions",
+    subscriptionRoutes
+);
+
+// =====================================================
 // ROOT
 // =====================================================
 
@@ -620,6 +652,7 @@ const startServer =
             );
 
             startMealReminderScheduler();
+            startPrayerSyncScheduler();
 
             app.listen(
                 PORT,

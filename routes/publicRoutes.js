@@ -95,14 +95,7 @@ router.get("/summary/:familyCode/:year", async (req, res) => {
             }, null);
         }
 
-        const currentYearPayments = await Payment.find({
-            family: family._id,
-            year: Number(year)
-        });
-
-        const paidMonthsSet = new Set(
-            currentYearPayments.map(p => Number(p.month))
-        );
+        const paidMonthsSet = paymentsByYear[Number(year)] || new Set();
 
         const totalMonths =
             Number(year) === currentYear ? currentMonth : 12;

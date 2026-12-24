@@ -133,8 +133,10 @@ router.get("/public", async (req, res) => {
 router.get("/notices", async (req, res) => {
     try {
         const posts = await Post.find({ type: "notice" })
-            .sort({ createdAt: -1 });
+            .sort({ createdAt: -1 })
+            .lean();
 
+        res.set("Cache-Control", "public, max-age=60, stale-while-revalidate=120");
         res.json(posts);
     } catch (err) {
         res.status(500).json({ message: err.message });
@@ -148,8 +150,10 @@ router.get("/notices", async (req, res) => {
 router.get("/posts", async (req, res) => {
     try {
         const posts = await Post.find({ type: "post" })
-            .sort({ createdAt: -1 });
+            .sort({ createdAt: -1 })
+            .lean();
 
+        res.set("Cache-Control", "public, max-age=60, stale-while-revalidate=120");
         res.json(posts);
     } catch (err) {
         res.status(500).json({ message: err.message });
