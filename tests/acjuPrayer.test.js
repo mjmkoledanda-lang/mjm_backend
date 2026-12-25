@@ -19,12 +19,12 @@ const {
     applyManualAdjustment,
 } = require("../services/acjuPrayerService");
 
-const SCRATCH_DIR = "C:/Users/Me/.gemini/antigravity-cli/brain/f36e3a98-a854-4780-acbb-3f0ddb14582f/scratch";
+const FIXTURES_DIR = path.join(__dirname, "fixtures");
 
 describe("ACJU Zone 12 Prayer Time System", () => {
     it("1. Extracts Zone 12 Galle/Matara monthly & Ramadan links from ACJU HTML", () => {
-        const htmlPath = path.join(SCRATCH_DIR, "acju.html");
-        if (!fs.existsSync(htmlPath)) return;
+        const htmlPath = path.join(FIXTURES_DIR, "acju.html");
+        assert.ok(fs.existsSync(htmlPath), "Missing fixture acju.html");
         const html = fs.readFileSync(htmlPath, "utf8");
         const discovered = extractZone12LinksFromACJUHtml(html);
 
@@ -37,8 +37,8 @@ describe("ACJU Zone 12 Prayer Time System", () => {
     });
 
     it("2. Parses official ACJU December Zone 12 PDF accurately with Shafi & Hanafi Asr separated", async () => {
-        const pdfPath = path.join(SCRATCH_DIR, "acju_dec_z12.pdf");
-        if (!fs.existsSync(pdfPath)) return;
+        const pdfPath = path.join(FIXTURES_DIR, "acju_dec_z12.pdf");
+        assert.ok(fs.existsSync(pdfPath), "Missing fixture acju_dec_z12.pdf");
         const parsedPdf = await pdfParse(fs.readFileSync(pdfPath));
         const res = parseACJUTimetableText(parsedPdf.text, { month: 12, targetYear: 2026 });
 
@@ -58,8 +58,8 @@ describe("ACJU Zone 12 Prayer Time System", () => {
     });
 
     it("3. Parses official ACJU Ramadan 1448 Zone 12 PDF with Sahr End & multi-month transitions", async () => {
-        const pdfPath = path.join(SCRATCH_DIR, "acju_ramadan_z12.pdf");
-        if (!fs.existsSync(pdfPath)) return;
+        const pdfPath = path.join(FIXTURES_DIR, "acju_ramadan_z12.pdf");
+        assert.ok(fs.existsSync(pdfPath), "Missing fixture acju_ramadan_z12.pdf");
         const parsedPdf = await pdfParse(fs.readFileSync(pdfPath));
         const res = parseACJUTimetableText(parsedPdf.text, { targetYear: 2027 });
 

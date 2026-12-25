@@ -51,7 +51,7 @@ async function getOrCreateConfig() {
             configKey: "default",
             zone: ZONE,
             regionName: REGION_NAME,
-            mosqueName: "Muhiyaddeen Jumma Mosque",
+            mosqueName: "Muhiyaddeen Jummah Masjid",
             location: "Koledanda, Weligama, Sri Lanka",
             timezone: TIMEZONE,
             asrMethod: "shafi",
@@ -68,7 +68,7 @@ async function fetchWithRetry(url, responseType = "text", retries = 2) {
                 responseType,
                 timeout: 25000,
                 headers: {
-                    "User-Agent": "MuhiyaddeenJummaMosque-OfficialSync/1.0 (+https://mjmk.lk)",
+                    "User-Agent": "MuhiyaddeenJummahMasjid-OfficialSync/1.0 (+https://mjmk.lk)",
                     Accept: responseType === "arraybuffer" ? "application/pdf,*/*" : "text/html,application/json",
                 },
             });
@@ -242,7 +242,7 @@ async function acquireSyncLock(lockKey = "acju-zone12-sync") {
                     expiresAt,
                 },
             },
-            { new: true }
+            { returnDocument: "after" }
         );
         return taken ? { acquired: true, lock: taken } : { acquired: false, reason: "lost_race" };
     }
@@ -363,7 +363,7 @@ async function syncACJUZone12({
                             },
                             days: parsed.days,
                         },
-                        { upsert: true, new: true, setDefaultsOnInsert: true }
+                        { upsert: true, returnDocument: "after", setDefaultsOnInsert: true }
                     );
                     monthsUpdated++;
                 }
@@ -436,7 +436,7 @@ async function syncACJUZone12({
                             },
                             days: parsed.days,
                         },
-                        { upsert: true, new: true, setDefaultsOnInsert: true }
+                        { upsert: true, returnDocument: "after", setDefaultsOnInsert: true }
                     );
                     monthsUpdated++;
                 }
@@ -589,7 +589,7 @@ async function importUploadedACJUPdf({
             },
             days: parsed.days,
         },
-        { upsert: true, new: true, setDefaultsOnInsert: true }
+        { upsert: true, returnDocument: "after", setDefaultsOnInsert: true }
     );
 
     const config = await getOrCreateConfig();
