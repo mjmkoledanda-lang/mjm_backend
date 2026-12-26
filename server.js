@@ -104,6 +104,9 @@ const mosqueContentRoutes =
 const subscriptionRoutes =
     require("./routes/subscriptionRoutes");
 
+const zakatRoutes =
+    require("./routes/zakatRoutes");
+
 // =====================================================
 // NASHA ROUTES
 // =====================================================
@@ -520,6 +523,11 @@ app.use(
 app.use(
     "/api/subscriptions",
     subscriptionRoutes
+);
+
+app.use(
+    "/api/zakat",
+    zakatRoutes
 );
 
 // =====================================================
