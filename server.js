@@ -107,6 +107,9 @@ const subscriptionRoutes =
 const zakatRoutes =
     require("./routes/zakatRoutes");
 
+const medicalFundRoutes =
+    require("./routes/medicalFundRoutes");
+
 // =====================================================
 // NASHA ROUTES
 // =====================================================
@@ -528,6 +531,15 @@ app.use(
 app.use(
     "/api/zakat",
     zakatRoutes
+);
+
+// =====================================================
+// MEDICAL FUND MANAGEMENT (SEPARATE MODULE)
+// =====================================================
+
+app.use(
+    "/api/medical-fund",
+    medicalFundRoutes
 );
 
 // =====================================================
