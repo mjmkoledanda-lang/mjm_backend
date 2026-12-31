@@ -33,9 +33,6 @@ const dashboardRoutes =
 const publicRoutes =
     require("./routes/publicRoutes");
 
-const dialogPaymentRoutes =
-    require("./routes/dialogPaymentRoutes");
-
 const postRoutes =
     require("./routes/postRoutes");
 
@@ -109,19 +106,6 @@ const zakatRoutes =
 
 const medicalFundRoutes =
     require("./routes/medicalFundRoutes");
-
-// =====================================================
-// NASHA ROUTES
-// =====================================================
-
-const nashaRoutes =
-    require("./routes/nashaRoutes");
-
-const nashaQRRoutes =
-    require("./routes/nashaQRRoutes");
-
-const nashaReceiptRoutes =
-    require("./routes/nashaReceiptRoutes");
 
 const adRoutes =
     require("./routes/adRoutes");
@@ -302,16 +286,6 @@ app.use(
     publicRoutes
 );
 
-app.use(
-    "/api/public/dialog-ipg",
-    dialogPaymentRoutes
-);
-
-app.use(
-    "/api/dialog-ipg",
-    dialogPaymentRoutes
-);
-
 // =====================================================
 // POSTS
 // =====================================================
@@ -434,65 +408,6 @@ app.use(
 app.use(
     "/api/ads",
     adRoutes
-);
-
-// =====================================================
-// NASHA TICKET SYSTEM
-// =====================================================
-//
-// POST /api/nasha
-// GET  /api/nasha
-// GET  /api/nasha/:id
-// GET  /api/nasha/reports/summary
-//
-// =====================================================
-
-app.use(
-    "/api/nasha",
-    nashaRoutes
-);
-
-// =====================================================
-// NASHA QR SYSTEM
-// =====================================================
-//
-// POST /api/nasha-qr/generate
-// GET  /api/nasha-qr
-// GET  /api/nasha-qr/available
-// GET  /api/nasha-qr/:id
-// GET  /api/nasha-qr/:id/image
-// GET  /api/nasha-qr/scan/:token
-// POST /api/nasha-qr/print
-// POST /api/nasha-qr/:id/issue-qr
-// POST /api/nasha-qr/:id/issue-nasha
-// POST /api/nasha-qr/:id/cancel
-// PUT  /api/nasha-qr/:id
-// GET  /api/nasha-qr/reports/summary
-//
-// =====================================================
-
-app.use(
-    "/api/nasha-qr",
-    nashaQRRoutes
-);
-
-// =====================================================
-// NASHA RECEIPT SYSTEM
-// =====================================================
-//
-// This is completely separate from QR.
-//
-// POST /api/nasha-receipts
-// GET  /api/nasha-receipts
-// GET  /api/nasha-receipts/summary
-// GET  /api/nasha-receipts/reports/summary
-// GET  /api/nasha-receipts/:id
-//
-// =====================================================
-
-app.use(
-    "/api/nasha-receipts",
-    nashaReceiptRoutes
 );
 
 // =====================================================
@@ -696,18 +611,6 @@ const startServer =
 
                     console.log(
                         "📡 API: /api"
-                    );
-
-                    console.log(
-                        "🎟️ Nasha API: /api/nasha"
-                    );
-
-                    console.log(
-                        "🔳 Nasha QR API: /api/nasha-qr"
-                    );
-
-                    console.log(
-                        "🧾 Nasha Receipt API: /api/nasha-receipts"
                     );
 
                     console.log(
