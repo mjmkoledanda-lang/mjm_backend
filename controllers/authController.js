@@ -4,6 +4,7 @@ const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
 const sendSMS = require("../utils/sendSMS");
 const { logActivity } = require("../utils/activityLogger");
+const { invalidateUserCache } = require("../middleware/authMiddleware");
 
 // Helper: Clean Sri Lankan mobile number
 const cleanPhone = (raw) => {
@@ -451,6 +452,7 @@ exports.toggleSuspendAdmin = async (req, res) => {
             target.refreshToken = null;
         }
         await target.save();
+        invalidateUserCache(target._id);
 
         await logActivity({
             req,
@@ -499,6 +501,7 @@ exports.updateAdminPhone = async (req, res) => {
             { phone: formatted },
             { new: true }
         ).select("name email role phone");
+        invalidateUserCache(updated?._id);
 
         await logActivity({
             req,

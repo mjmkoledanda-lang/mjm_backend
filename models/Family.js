@@ -81,6 +81,16 @@ const familySchema = new mongoose.Schema({
         required: true
     },
 
+    previousMonthlyAmount: {
+        type: Number,
+        default: null
+    },
+
+    monthlyAmountEffectiveYear: {
+        type: Number,
+        default: null
+    },
+
     // Converted family
     converted: {
         type: Boolean,

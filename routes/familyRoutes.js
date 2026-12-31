@@ -10,6 +10,7 @@ const {
     getFamilyById,
     updateFamily,
     getAllFamilies,
+    getSearchIndex,
     searchFamilies,
     deleteFamily,
     getLastFamily,
@@ -27,6 +28,7 @@ router.post(
 router.get("/", protect, getAllFamilies);
 
 // ✅ SEARCH
+router.get("/search-index", protect, getSearchIndex);
 router.get("/search", protect, (req, res) => res.json([]));
 router.get("/search/:keyword", protect, searchFamilies);
 

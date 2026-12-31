@@ -3,6 +3,7 @@ const Income = require("../models/Income");
 const Expense = require("../models/Expense");
 const AccountAdjustment = require("../models/AccountAdjustment");
 const { logActivity } = require("../utils/activityLogger");
+const { toUtcDateKey } = require("../utils/cashbookSync");
 
 exports.getAccounts = async (req, res) => {
     try {
@@ -15,41 +16,73 @@ exports.getAccounts = async (req, res) => {
         const endDateStr = `${year}-${String(month).padStart(2, "0")}-31`;
 
         // =============================
-        // OPENING BALANCE CALCULATION
+        // PARALLEL OPENING BALANCE + CURRENT MONTH QUERIES
         // =============================
-
-        const previousPayments = await Payment.aggregate([
-            { $match: { paidDate: { $lt: start } } },
-            { $group: { _id: null, total: { $sum: "$amount" } } }
-        ]);
-
-        const previousIncomes = await Income.aggregate([
-            { $match: { date: { $lt: start } } },
-            { $group: { _id: null, total: { $sum: "$amount" } } }
-        ]);
-
-        const previousExpenses = await Expense.aggregate([
-            { $match: { date: { $lt: start } } },
-            { $group: { _id: null, total: { $sum: "$amount" } } }
+        const [
+            previousPayments,
+            previousIncomes,
+            previousExpenses,
+            pastAdjustments,
+            payments,
+            incomes,
+            expenses,
+            currentAdjustments
+        ] = await Promise.all([
+            Payment.aggregate([
+                { $match: { paidDate: { $lt: start } } },
+                { $group: { _id: null, total: { $sum: "$amount" } } }
+            ]),
+            Income.aggregate([
+                { $match: { date: { $lt: start } } },
+                { $group: { _id: null, total: { $sum: "$amount" } } }
+            ]),
+            Expense.aggregate([
+                { $match: { date: { $lt: start } } },
+                { $group: { _id: null, total: { $sum: "$amount" } } }
+            ]),
+            AccountAdjustment.find({ date: { $lt: startDateStr } }).lean(),
+            Payment.find({ paidDate: { $gte: start, $lt: end } })
+                .select("paidDate amount")
+                .lean(),
+            Income.find({ date: { $gte: start, $lt: end } })
+                .select("date description amount")
+                .lean(),
+            Expense.find({ date: { $gte: start, $lt: end } })
+                .select("date description amount")
+                .lean(),
+            AccountAdjustment.find({
+                date: { $gte: startDateStr, $lte: endDateStr }
+            }).lean()
         ]);
 
         const totalPrevPayments = previousPayments[0]?.total || 0;
         const totalPrevIncomes = previousIncomes[0]?.total || 0;
         const totalPrevExpenses = previousExpenses[0]?.total || 0;
 
-        // Apply any manual cashbook adjustments before this month
-        const pastAdjustments = await AccountAdjustment.find({ date: { $lt: startDateStr } }).lean();
+        // Apply any manual cashbook adjustments before this month in a single batch query
         let pastAdjDifference = 0;
-        for (const adj of pastAdjustments) {
-            const dateStart = new Date(`${adj.date}T00:00:00.000Z`);
-            const dateEnd = new Date(`${adj.date}T23:59:59.999Z`);
-            const raw = await Payment.aggregate([
-                { $match: { paidDate: { $gte: dateStart, $lte: dateEnd } } },
-                { $group: { _id: null, total: { $sum: "$amount" } } }
-            ]);
-            const rawTotal = raw[0]?.total || 0;
-            const effectiveAmount = adj.isDeleted ? 0 : adj.amount;
-            pastAdjDifference += (effectiveAmount - rawTotal);
+        if (pastAdjustments.length > 0) {
+            const pastDateRanges = pastAdjustments.map((adj) => ({
+                paidDate: {
+                    $gte: new Date(`${adj.date}T00:00:00.000Z`),
+                    $lte: new Date(`${adj.date}T23:59:59.999Z`)
+                }
+            }));
+            const rawPastPayments = await Payment.find({ $or: pastDateRanges })
+                .select("paidDate amount")
+                .lean();
+            const rawTotalByDate = new Map();
+            for (const p of rawPastPayments) {
+                const key = toUtcDateKey(p.paidDate);
+                if (key) {
+                    rawTotalByDate.set(key, (rawTotalByDate.get(key) || 0) + Number(p.amount || 0));
+                }
+            }
+            for (const adj of pastAdjustments) {
+                const rawTotal = rawTotalByDate.get(adj.date) || 0;
+                const effectiveAmount = adj.isDeleted ? 0 : adj.amount;
+                pastAdjDifference += (effectiveAmount - rawTotal);
+            }
         }
 
         const openingBalance =
@@ -57,33 +90,6 @@ exports.getAccounts = async (req, res) => {
             totalPrevIncomes -
             totalPrevExpenses +
             pastAdjDifference;
-
-        // =============================
-        // FETCH DATA
-        // =============================
-
-        const payments = await Payment.find({
-            paidDate: { $gte: start, $lt: end }
-        })
-            .select("paidDate amount")
-            .lean();
-
-        const incomes = await Income.find({
-            date: { $gte: start, $lt: end }
-        })
-            .select("date description amount")
-            .lean();
-
-        const expenses = await Expense.find({
-            date: { $gte: start, $lt: end }
-        })
-            .select("date description amount")
-            .lean();
-
-        // Fetch adjustments for current month
-        const currentAdjustments = await AccountAdjustment.find({
-            date: { $gte: startDateStr, $lte: endDateStr }
-        }).lean();
 
         const adjMap = {};
         currentAdjustments.forEach(a => {
@@ -94,9 +100,7 @@ exports.getAccounts = async (req, res) => {
         // FAST DATE FORMAT FUNCTION
         // =============================
 
-        const formatDate = (d) => {
-            return new Date(d).toISOString().slice(0, 10);
-        };
+        const formatDate = (d) => toUtcDateKey(d);
 
         const transactions = [];
 

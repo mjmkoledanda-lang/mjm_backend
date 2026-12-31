@@ -1,6 +1,6 @@
 const Family = require("../models/Family");
 const Payment = require("../models/Payment");
-const { calculateFamilyArrears } = require("../utils/arrearsHelper");
+const { calculateFamilyArrears, getMonthlyAmountForYear } = require("../utils/arrearsHelper");
 
 exports.getMonthlyReport = async (req, res) => {
     try {
@@ -15,7 +15,7 @@ exports.getMonthlyReport = async (req, res) => {
 
         // 1️⃣ Get families (lean = faster)
         const families = await Family.find()
-            .select("familyId oldNumber headName headTitle monthlyAmount manualArrears")
+            .select("familyId oldNumber headName headTitle monthlyAmount previousMonthlyAmount monthlyAmountEffectiveYear manualArrears")
             .lean()
             .sort({ familyId: 1 });
 
@@ -49,6 +49,7 @@ exports.getMonthlyReport = async (req, res) => {
 
             return {
                 ...f,
+                monthlyAmount: getMonthlyAmountForYear(f, year),
                 totalArrears,
                 unpaidMonths: unpaidMonths || 0
             };

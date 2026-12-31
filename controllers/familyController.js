@@ -3,6 +3,107 @@ const Member = require("../models/Member");
 const QRCode = require("qrcode");
 const { v4: uuidv4 } = require("uuid");
 const { logActivity, computeChanges } = require("../utils/activityLogger");
+const { invalidateTotalArrearsCache } = require("./paymentController");
+
+const SEARCH_CACHE_TTL_MS = 60 * 1000;
+const SEARCH_INDEX_SELECT =
+    "familyId oldNumber headTitle headName nic houseNumber address phone monthlyAmount previousMonthlyAmount monthlyAmountEffectiveYear manualArrears";
+
+let familySearchCache = {
+    expiresAt: 0,
+    entries: null,
+    pendingPromise: null
+};
+
+const invalidateFamilySearchCache = () => {
+    familySearchCache = {
+        expiresAt: 0,
+        entries: null,
+        pendingPromise: null
+    };
+};
+
+exports.invalidateFamilySearchCache = invalidateFamilySearchCache;
+
+const toUpper = (val) => (val == null ? "" : String(val).toUpperCase());
+
+const buildFamilySearchDirectory = async () => {
+    const [families, members] = await Promise.all([
+        Family.find()
+            .select(SEARCH_INDEX_SELECT)
+            .sort({ familyId: 1 })
+            .lean(),
+        Member.find()
+            .select("family name registerNumber nic")
+            .lean()
+    ]);
+
+    const membersByFamilyId = new Map();
+    for (const m of members) {
+        if (!m.family) continue;
+        const fid = String(m.family);
+        let list = membersByFamilyId.get(fid);
+        if (!list) {
+            list = [];
+            membersByFamilyId.set(fid, list);
+        }
+        const entry = {};
+        if (m.name) entry.name = m.name;
+        if (m.registerNumber) entry.registerNumber = m.registerNumber;
+        if (m.nic) entry.nic = m.nic;
+        if (entry.name || entry.registerNumber || entry.nic) {
+            list.push(entry);
+        }
+    }
+
+    return families.map((f) => {
+        const fid = String(f._id);
+        const famMembers = membersByFamilyId.get(fid) || [];
+        return {
+            family: famMembers.length > 0 ? { ...f, members: famMembers } : f,
+            idUpper: toUpper(f.familyId),
+            oldNoUpper: toUpper(f.oldNumber),
+            headUpper: toUpper(f.headName),
+            nicUpper: toUpper(f.nic),
+            houseUpper: toUpper(f.houseNumber),
+            addressUpper: toUpper(f.address),
+            phoneUpper: toUpper(f.phone),
+            membersSearch: famMembers.map((m) => ({
+                label: m.name || m.registerNumber || "",
+                nameUpper: toUpper(m.name),
+                regUpper: toUpper(m.registerNumber),
+                nicUpper: toUpper(m.nic)
+            }))
+        };
+    });
+};
+
+const getFamilySearchDirectory = async () => {
+    const now = Date.now();
+    if (familySearchCache.entries && familySearchCache.expiresAt > now) {
+        return familySearchCache.entries;
+    }
+    if (familySearchCache.pendingPromise) {
+        return familySearchCache.pendingPromise;
+    }
+
+    const promise = buildFamilySearchDirectory()
+        .then((entries) => {
+            familySearchCache = {
+                entries,
+                expiresAt: Date.now() + SEARCH_CACHE_TTL_MS,
+                pendingPromise: null
+            };
+            return entries;
+        })
+        .catch((err) => {
+            familySearchCache.pendingPromise = null;
+            throw err;
+        });
+
+    familySearchCache.pendingPromise = promise;
+    return promise;
+};
 
 const FAMILY_FIELD_LABELS = {
     familyId: "Family ID",
@@ -125,6 +226,9 @@ exports.createFamily = async (req, res) => {
             qrCode: qrImage
         });
 
+        invalidateFamilySearchCache();
+        invalidateTotalArrearsCache();
+
         res.status(201).json({
             success: true,
             message: "Family created with QR",
@@ -162,10 +266,16 @@ exports.createFamily = async (req, res) => {
 // ============================
 exports.getFamilyById = async (req, res) => {
     try {
+        const includeMembers = req.query?.includeMembers !== "false";
 
-        const family = await Family.findOne({
+        const familyQuery = Family.findOne({
             familyId: req.params.id
         });
+        if (!includeMembers) {
+            familyQuery.select(SEARCH_INDEX_SELECT);
+        }
+
+        const family = await familyQuery.lean();
 
         if (!family) {
             return res.status(404).json({
@@ -173,26 +283,41 @@ exports.getFamilyById = async (req, res) => {
             });
         }
 
-        const members = await Member.find({
-            family: family._id
-        });
+        if (!includeMembers) {
+            return res.json({
+                family,
+                members: []
+            });
+        }
 
+        const membersPromise = Member.find({
+            family: family._id
+        }).lean();
 
         // ✅ Generate QR if not already saved
         if (!family.qrCode) {
-
             const qrId = family.qrId || uuidv4();
-
             const qrData = `https://mjmk.lk/scan/${qrId}`;
-
-            const qrImage = await QRCode.toDataURL(qrData);
+            const [members, qrImage] = await Promise.all([
+                membersPromise,
+                QRCode.toDataURL(qrData)
+            ]);
 
             family.qrId = qrId;
             family.qrCode = qrImage;
 
-            await family.save();
+            await Family.findByIdAndUpdate(family._id, {
+                qrId,
+                qrCode: qrImage
+            });
+
+            return res.json({
+                family,
+                members
+            });
         }
 
+        const members = await membersPromise;
 
         res.json({
             family,
@@ -213,8 +338,10 @@ exports.getFamilyById = async (req, res) => {
 
 exports.getAllFamilies = async (req, res) => {
     try {
-        const families = await Family.find().sort({ familyId: 1 }).lean();
-        const members = await Member.find().select("family gender name").lean();
+        const [families, members] = await Promise.all([
+            Family.find().sort({ familyId: 1 }).lean(),
+            Member.find().select("family gender name").lean()
+        ]);
 
         const memberMap = {};
         members.forEach(m => {
@@ -274,6 +401,21 @@ exports.getAllFamilies = async (req, res) => {
 };
 
 // ============================
+// FAMILY SEARCH INDEX (CACHED)
+// ============================
+exports.getSearchIndex = async (req, res) => {
+    try {
+        const directory = await getFamilySearchDirectory();
+        res.json(directory.map((entry) => entry.family));
+    } catch (error) {
+        console.error("Family Search Index Error:", error);
+        res.status(500).json({
+            message: error.message
+        });
+    }
+};
+
+// ============================
 // SEARCH FAMILY
 // ============================
 exports.searchFamilies = async (req, res) => {
@@ -283,120 +425,75 @@ exports.searchFamilies = async (req, res) => {
             return res.json([]);
         }
 
-        const escapedKeyword = keyword.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        const regex = new RegExp(escapedKeyword, "i");
-        const searchSelect = "familyId oldNumber headTitle headName nic houseNumber address phone";
-
-        // 1 & 2. Search Families (including oldNumber) and Members in parallel
-        const [familiesDirect, matchingMembers] = await Promise.all([
-            Family.find({
-                $or: [
-                    { familyId: regex },
-                    { oldNumber: regex },
-                    { headName: regex },
-                    { nic: regex },
-                    { houseNumber: regex },
-                    { address: regex },
-                    { phone: regex }
-                ]
-            })
-                .select(searchSelect)
-                .limit(30)
-                .lean(),
-            Member.find({
-                $or: [
-                    { name: regex },
-                    { registerNumber: regex },
-                    { nic: regex }
-                ]
-            })
-                .select("family name registerNumber")
-                .limit(40)
-                .lean()
-        ]);
-
-        const memberByFamilyId = {};
-        const memberFamilyIds = [];
-        matchingMembers.forEach(m => {
-            if (m.family) {
-                const fId = m.family.toString();
-                if (!memberByFamilyId[fId]) {
-                    memberByFamilyId[fId] = [];
-                    memberFamilyIds.push(m.family);
-                }
-                const label = m.name || m.registerNumber;
-                if (label && !memberByFamilyId[fId].includes(label)) {
-                    memberByFamilyId[fId].push(label);
-                }
-            }
-        });
-
-        // 3. Find families of matching members that weren't found directly
-        const familiesFromMembers = memberFamilyIds.length > 0
-            ? await Family.find({ _id: { $in: memberFamilyIds } }).select(searchSelect).limit(30).lean()
-            : [];
-
-        // 4. Merge all families into a map
-        const familyMap = new Map();
-
-        familiesDirect.forEach(f => {
-            const id = f._id.toString();
-            familyMap.set(id, {
-                ...f,
-                matchedMember: memberByFamilyId[id]?.join(", ") || ""
-            });
-        });
-
-        familiesFromMembers.forEach(f => {
-            const id = f._id.toString();
-            if (familyMap.has(id)) {
-                const existing = familyMap.get(id);
-                if (!existing.matchedMember && memberByFamilyId[id]) {
-                    existing.matchedMember = memberByFamilyId[id].join(", ");
-                }
-            } else {
-                familyMap.set(id, {
-                    ...f,
-                    matchedMember: memberByFamilyId[id]?.join(", ") || ""
-                });
-            }
-        });
-
-        const allFamilies = Array.from(familyMap.values());
-
-        // 5. Smart sort: best match on top
         const upperQuery = keyword.toUpperCase();
         const escapedForWord = upperQuery.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
         const wordRegex = new RegExp(`\\b${escapedForWord}`);
 
-        const getMatchScore = (f) => {
-            const id = String(f.familyId || "").toUpperCase();
-            const oldNo = String(f.oldNumber || "").toUpperCase();
-            const head = String(f.headName || "").toUpperCase();
-            const nic = String(f.nic || "").toUpperCase();
-            const phone = String(f.phone || "").toUpperCase();
-            const house = String(f.houseNumber || "").toUpperCase();
+        const directory = await getFamilySearchDirectory();
+        const scoredMatches = [];
 
-            if (id === upperQuery || oldNo === upperQuery || head === upperQuery) return 100;
-            if (id.startsWith(upperQuery) || oldNo.startsWith(upperQuery)) return 90;
-            if (head.startsWith(upperQuery)) return 80;
-            if (wordRegex.test(head)) return 70;
-            if (nic === upperQuery || phone === upperQuery || house === upperQuery) return 65;
-            if (id.includes(upperQuery) || oldNo.includes(upperQuery) || head.includes(upperQuery)) return 50;
-            if (nic.includes(upperQuery) || phone.includes(upperQuery) || house.includes(upperQuery)) return 40;
-            return 20;
-        };
+        for (const entry of directory) {
+            const directMatch =
+                entry.idUpper.includes(upperQuery) ||
+                entry.oldNoUpper.includes(upperQuery) ||
+                entry.headUpper.includes(upperQuery) ||
+                entry.nicUpper.includes(upperQuery) ||
+                entry.houseUpper.includes(upperQuery) ||
+                entry.addressUpper.includes(upperQuery) ||
+                entry.phoneUpper.includes(upperQuery);
 
-        allFamilies.sort((a, b) => {
-            const scoreDiff = getMatchScore(b) - getMatchScore(a);
+            const matchedLabels = [];
+            for (const m of entry.membersSearch) {
+                if (
+                    m.nameUpper.includes(upperQuery) ||
+                    m.regUpper.includes(upperQuery) ||
+                    m.nicUpper.includes(upperQuery)
+                ) {
+                    if (m.label && !matchedLabels.includes(m.label)) {
+                        matchedLabels.push(m.label);
+                    }
+                }
+            }
+
+            if (!directMatch && matchedLabels.length === 0) {
+                continue;
+            }
+
+            let score = 20;
+            if (entry.idUpper === upperQuery || entry.oldNoUpper === upperQuery || entry.headUpper === upperQuery) {
+                score = 100;
+            } else if (entry.idUpper.startsWith(upperQuery) || entry.oldNoUpper.startsWith(upperQuery)) {
+                score = 90;
+            } else if (entry.headUpper.startsWith(upperQuery)) {
+                score = 80;
+            } else if (wordRegex.test(entry.headUpper)) {
+                score = 70;
+            } else if (entry.nicUpper === upperQuery || entry.phoneUpper === upperQuery || entry.houseUpper === upperQuery) {
+                score = 65;
+            } else if (entry.idUpper.includes(upperQuery) || entry.oldNoUpper.includes(upperQuery) || entry.headUpper.includes(upperQuery)) {
+                score = 50;
+            } else if (entry.nicUpper.includes(upperQuery) || entry.phoneUpper.includes(upperQuery) || entry.houseUpper.includes(upperQuery)) {
+                score = 40;
+            }
+
+            const { members: _omitMembers, ...familyBase } = entry.family;
+            scoredMatches.push({
+                score,
+                idUpper: entry.idUpper,
+                item: {
+                    ...familyBase,
+                    matchedMember: matchedLabels.join(", ")
+                }
+            });
+        }
+
+        scoredMatches.sort((a, b) => {
+            const scoreDiff = b.score - a.score;
             if (scoreDiff !== 0) return scoreDiff;
-
-            const idA = String(a.familyId || "").toUpperCase();
-            const idB = String(b.familyId || "").toUpperCase();
-            return idA.localeCompare(idB, undefined, { numeric: true, sensitivity: "base" });
+            return a.idUpper.localeCompare(b.idUpper, undefined, { numeric: true, sensitivity: "base" });
         });
 
-        res.json(allFamilies.slice(0, 30));
+        res.json(scoredMatches.slice(0, 30).map((m) => m.item));
 
     } catch (error) {
         console.error("Search Families Error:", error);
@@ -438,11 +535,22 @@ exports.updateFamily = async (req, res) => {
             });
         }
 
+        if (
+            updateData.monthlyAmount !== undefined &&
+            Number(updateData.monthlyAmount) !== Number(existingFamily.monthlyAmount) &&
+            updateData.monthlyAmountEffectiveYear === undefined
+        ) {
+            updateData.previousMonthlyAmount = null;
+            updateData.monthlyAmountEffectiveYear = null;
+        }
+
         const family = await Family.findByIdAndUpdate(
             req.params.id,
             updateData,
             { new: true }
         );
+        invalidateFamilySearchCache();
+        invalidateTotalArrearsCache();
 
         const changes = computeChanges(existingFamily, updateData, FAMILY_FIELD_LABELS);
         const changeSummary = changes.length > 0
@@ -486,6 +594,8 @@ exports.deleteFamily = async (req, res) => {
         await Member.deleteMany({ family: familyId });
 
         await Family.findByIdAndDelete(familyId);
+        invalidateFamilySearchCache();
+        invalidateTotalArrearsCache();
 
         await logActivity({
             req,

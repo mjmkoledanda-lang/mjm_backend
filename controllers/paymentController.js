@@ -2,8 +2,17 @@ const mongoose = require("mongoose");
 const Payment = require("../models/Payment");
 const Family = require("../models/Family");
 const sendSMS = require("../utils/sendSMS");
-const { calculateFamilyArrears } = require("../utils/arrearsHelper");
+const {
+    START_YEAR,
+    getMonthlyAmountForYear,
+    calculateFamilyArrears,
+    calculateArrearsFromPaidCounts
+} = require("../utils/arrearsHelper");
 const { logActivity } = require("../utils/activityLogger");
+const {
+    accumulateDateDelta,
+    applyCashbookPaymentDeltas
+} = require("../utils/cashbookSync");
 
 const MONTH_NAMES = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun",
@@ -11,6 +20,104 @@ const MONTH_NAMES = [
 ];
 
 const escapeRegex = (str) => String(str || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const TOTAL_ARREARS_CACHE_TTL_MS = 15 * 1000;
+let totalArrearsCache = { value: null, expiresAt: 0 };
+
+function invalidateTotalArrearsCache() {
+    totalArrearsCache = { value: null, expiresAt: 0 };
+}
+
+exports.invalidateTotalArrearsCache = invalidateTotalArrearsCache;
+
+function formatSriLankanPhone(rawPhone) {
+    let clean = String(rawPhone || "").replace(/\D/g, "");
+    if (clean.startsWith("0")) {
+        clean = "94" + clean.slice(1);
+    }
+    return clean;
+}
+
+async function dispatchPaymentSMSAndLog({
+    actorUser,
+    reqHeaders,
+    payment,
+    family,
+    months,
+    year,
+    sessionItems,
+    action,
+    logVerb
+}) {
+    if (!family || !family.phone) return;
+
+    const phone = formatSriLankanPhone(family.phone);
+    if (!phone.startsWith("94") || phone.length !== 11) {
+        console.warn("Skipping SMS for invalid phone format:", family.familyId, family.phone);
+        return;
+    }
+
+    let paidFor = "N/A";
+    let amount = 0;
+
+    if (Array.isArray(sessionItems) && sessionItems.length > 0) {
+        const sortedItems = [...sessionItems].sort(
+            (a, b) => (Number(a.year) - Number(b.year)) || (Number(a.month) - Number(b.month))
+        );
+        paidFor = sortedItems
+            .map((item) => `${MONTH_NAMES[Number(item.month) - 1] || item.month} ${item.year}`)
+            .join(", ");
+        amount = sortedItems.reduce(
+            (sum, item) =>
+                sum +
+                (Number(item.amount) > 0
+                    ? Number(item.amount)
+                    : getMonthlyAmountForYear(family, Number(item.year))),
+            0
+        );
+    } else if (Array.isArray(months) && months.length > 0) {
+        const uniqueMonths = [...new Set(months)].sort((a, b) => a - b);
+        const effYear = Number(year) || Number(payment?.year) || new Date().getFullYear();
+        paidFor = uniqueMonths
+            .map((m) => `${MONTH_NAMES[Number(m) - 1] || m} ${effYear}`)
+            .join(", ");
+        amount = uniqueMonths.length * getMonthlyAmountForYear(family, effYear);
+    } else {
+        const effYear = Number(year) || Number(payment?.year) || new Date().getFullYear();
+        amount = getMonthlyAmountForYear(family, effYear);
+    }
+
+    const payments = await Payment.find({ family: family._id })
+        .select("year month amount")
+        .lean();
+
+    const { totalArrears } = calculateFamilyArrears(family, payments);
+
+    const message = `Payment Receipt
+
+Family ID: ${family.familyId}
+Name: ${family.headTitle ? family.headTitle + " " : ""}${family.headName}
+
+Paid For: ${paidFor}
+
+Amount: Rs.${amount.toLocaleString()}
+Total Arrears: Rs.${totalArrears.toLocaleString()}
+
+Jazakallah Khair.`;
+
+    await sendSMS(phone, message);
+
+    await logActivity({
+        req: { user: actorUser, headers: reqHeaders },
+        user: actorUser,
+        action,
+        category: "SMS",
+        targetFamily: family,
+        amount,
+        message: `${actorUser?.name || "Admin"} ${logVerb} Family ${family.familyId} (${family.headName}) for ${paidFor}`,
+        details: { phone, paidFor, months, year }
+    });
+}
 
 function buildFamilySummary(familyDoc, payments = []) {
     const sorted = [...payments].sort(
@@ -37,7 +144,8 @@ function buildFamilySummary(familyDoc, payments = []) {
         arrearsAfter2020: arrearsInfo.arrearsAfter2020,
         manualArrears: arrearsInfo.manualArrears,
         unpaidMonths: arrearsInfo.unpaidMonths,
-        paidMonthsCount: arrearsInfo.paidMonthsCount
+        paidMonthsCount: arrearsInfo.paidMonthsCount,
+        monthlyAmount: arrearsInfo.monthlyAmount
     };
 }
 
@@ -55,59 +163,80 @@ exports.markPayment = async (req, res) => {
             });
         }
 
-        let familyData;
+        let familyData = null;
+        let existingPayment = null;
+        const yearNum = Number(year);
+        const monthNum = Number(month);
 
-        if (nic) {
-            const cleanNIC = nic.trim().toUpperCase();
-
-            familyData = await Family.findOne({
-                nic: { $regex: `^${cleanNIC}$`, $options: "i" }
-            });
-        }
-
-        if (!familyData && family) {
-            familyData = await Family.findById(family);
+        if (!nic && family) {
+            if (!mongoose.Types.ObjectId.isValid(family)) {
+                return res.status(404).json({ message: "Family not found" });
+            }
+            const [fam, existing] = await Promise.all([
+                Family.findById(family).lean(),
+                Payment.findOne({ family, year: yearNum, month: monthNum }).lean()
+            ]);
+            familyData = fam;
+            existingPayment = existing;
+        } else {
+            if (nic) {
+                const cleanNIC = nic.trim().toUpperCase();
+                familyData = await Family.findOne({
+                    nic: { $regex: `^${escapeRegex(cleanNIC)}$`, $options: "i" }
+                }).lean();
+            }
+            if (!familyData && family && mongoose.Types.ObjectId.isValid(family)) {
+                familyData = await Family.findById(family).lean();
+            }
+            if (familyData) {
+                existingPayment = await Payment.findOne({
+                    family: familyData._id,
+                    year: yearNum,
+                    month: monthNum
+                }).lean();
+            }
         }
 
         if (!familyData) {
             return res.status(404).json({ message: "Family not found" });
         }
 
-        const yearNum = Number(year);
-        const monthNum = Number(month);
-        const amountNum = Number(familyData.monthlyAmount || 0);
+        const amountNum = getMonthlyAmountForYear(familyData, yearNum);
+        const finalAmount =
+            existingPayment?.amount && existingPayment.amount > 0
+                ? existingPayment.amount
+                : amountNum;
 
-        let payment = await Payment.findOne({
-            family: familyData._id,
-            year: yearNum,
-            month: monthNum
-        });
-
-        if (payment) {
-            payment.paidDate = new Date();
-            // Preserve historical payment amount if already recorded
-            if (!payment.amount || payment.amount <= 0) {
-                payment.amount = amountNum;
-            }
-
-            // 🔥 TRACK WHO UPDATED
-            payment.collectedBy = req.user._id;
-
-            await payment.save();
-        } else {
-            payment = await Payment.create({
+        const payment = await Payment.findOneAndUpdate(
+            {
                 family: familyData._id,
                 year: yearNum,
-                month: monthNum,
-                amount: amountNum,
-                paidDate: new Date(),
-                receiptPrinted: false,
+                month: monthNum
+            },
+            {
+                $set: {
+                    paidDate: new Date(),
+                    amount: finalAmount,
+                    collectedBy: req.user._id
+                },
+                $setOnInsert: {
+                    family: familyData._id,
+                    year: yearNum,
+                    month: monthNum,
+                    receiptPrinted: false
+                }
+            },
+            { upsert: true, new: true }
+        ).lean();
 
-                // 🔥 TRACK WHO CREATED
-                collectedBy: req.user._id
-            });
+        const cashbookDeltas = new Map();
+        if (existingPayment) {
+            accumulateDateDelta(cashbookDeltas, existingPayment.paidDate, -Number(existingPayment.amount || 0));
         }
+        accumulateDateDelta(cashbookDeltas, payment.paidDate, Number(payment.amount || 0));
+        await applyCashbookPaymentDeltas(cashbookDeltas);
 
+        invalidateTotalArrearsCache();
         res.status(200).json(payment);
 
         await logActivity({
@@ -151,7 +280,7 @@ exports.markBulkPayments = async (req, res) => {
             });
         }
 
-        const familySelect = "_id familyId headName monthlyAmount manualArrears";
+        const familySelect = "_id familyId headName monthlyAmount previousMonthlyAmount monthlyAmountEffectiveYear manualArrears";
         const paymentSelect = "_id family year month amount paidDate receiptPrinted collectedBy";
 
         let familyData = null;
@@ -250,18 +379,19 @@ exports.markBulkPayments = async (req, res) => {
             }
         }
 
-        const amountNum = Number(familyData.monthlyAmount || 0);
         const now = new Date();
         const collectorId = req.user?._id;
 
         const toInsertDocs = [];
         const toUpdateOps = [];
         const updatedResults = [];
+        const updateTransitions = [];
 
         for (const { year: yearNum, month: monthNum } of sortedItems) {
+            const itemAmountNum = getMonthlyAmountForYear(familyData, yearNum);
             const existing = existingMap.get(`${yearNum}_${monthNum}`);
             if (existing) {
-                const updatedAmount = (!existing.amount || existing.amount <= 0) ? amountNum : existing.amount;
+                const updatedAmount = (!existing.amount || existing.amount <= 0) ? itemAmountNum : existing.amount;
                 toUpdateOps.push({
                     updateOne: {
                         filter: { _id: existing._id },
@@ -280,12 +410,18 @@ exports.markBulkPayments = async (req, res) => {
                     amount: updatedAmount,
                     collectedBy: collectorId
                 });
+                updateTransitions.push({
+                    oldPaidDate: existing.paidDate,
+                    oldAmount: Number(existing.amount || 0),
+                    newPaidDate: now,
+                    newAmount: Number(updatedAmount || 0)
+                });
             } else {
                 toInsertDocs.push({
                     family: familyData._id,
                     year: yearNum,
                     month: monthNum,
-                    amount: amountNum,
+                    amount: itemAmountNum,
                     paidDate: now,
                     receiptPrinted: false,
                     collectedBy: collectorId
@@ -294,6 +430,7 @@ exports.markBulkPayments = async (req, res) => {
         }
 
         let insertedResults = [];
+        let dupFallback = false;
         const dbOps = [];
 
         if (toInsertDocs.length > 0) {
@@ -311,6 +448,7 @@ exports.markBulkPayments = async (req, res) => {
                                 Array.isArray(err.writeErrors) &&
                                 err.writeErrors.every((we) => we.code === 11000));
                         if (!isDupOnly) throw err;
+                        dupFallback = true;
                         insertedResults = await Payment.find({
                             family: familyData._id,
                             $or: toInsertDocs.map((d) => ({ year: d.year, month: d.month }))
@@ -326,6 +464,21 @@ exports.markBulkPayments = async (req, res) => {
         }
 
         await Promise.all(dbOps);
+
+        const cashbookDeltas = new Map();
+        for (const t of updateTransitions) {
+            accumulateDateDelta(cashbookDeltas, t.oldPaidDate, -t.oldAmount);
+            accumulateDateDelta(cashbookDeltas, t.newPaidDate, t.newAmount);
+        }
+        for (const inserted of insertedResults) {
+            if (dupFallback && existingMap.has(`${Number(inserted.year)}_${Number(inserted.month)}`)) {
+                continue;
+            }
+            accumulateDateDelta(cashbookDeltas, inserted.paidDate, Number(inserted.amount || 0));
+        }
+        await applyCashbookPaymentDeltas(cashbookDeltas);
+
+        invalidateTotalArrearsCache();
 
         const results = [...updatedResults, ...insertedResults].sort(
             (a, b) => (Number(a.year) - Number(b.year)) || (Number(a.month) - Number(b.month))
@@ -396,7 +549,15 @@ exports.deleteBulkPayments = async (req, res) => {
             return res.json({ message: "Payments removed", deletedCount: 0 });
         }
 
-        await Payment.deleteMany({ _id: { $in: paymentIds } });
+        const deleteRes = await Payment.deleteMany({ _id: { $in: paymentIds } });
+        if (!deleteRes || deleteRes.deletedCount !== 0) {
+            const cashbookDeltas = new Map();
+            for (const p of payments) {
+                accumulateDateDelta(cashbookDeltas, p.paidDate, -Number(p.amount || 0));
+            }
+            await applyCashbookPaymentDeltas(cashbookDeltas);
+        }
+        invalidateTotalArrearsCache();
 
         const fam = payments[0].family;
         const totalAmount = payments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
@@ -496,7 +657,13 @@ exports.getPayments = async (req, res) => {
 // ================================
 exports.markReceiptPrinted = async (req, res) => {
     try {
-        const payment = await Payment.findById(req.params.id);
+        const payment = await Payment.findByIdAndUpdate(
+            req.params.id,
+            { $set: { receiptPrinted: true } },
+            { new: true }
+        )
+            .populate("family")
+            .lean();
 
         if (!payment) {
             return res.status(404).json({
@@ -504,70 +671,30 @@ exports.markReceiptPrinted = async (req, res) => {
             });
         }
 
-        payment.receiptPrinted = true;
-        await payment.save();
-
-        const family = await Family.findById(payment.family);
-
-        if (family && family.phone) {
-            const phone = "94" + family.phone.replace(/^0/, "");
-
-            const { months, year } = req.body;
-
-            const monthNames = [
-                "Jan","Feb","Mar","Apr","May","Jun",
-                "Jul","Aug","Sep","Oct","Nov","Dec"
-            ];
-
-            let paidFor = "N/A";
-
-            if (months && months.length > 0) {
-                const uniqueMonths = [...new Set(months)].sort((a, b) => a - b);
-
-                paidFor = uniqueMonths
-                    .map(m => `${monthNames[m - 1]} ${year}`)
-                    .join(", ");
-            }
-
-            const payments = await Payment.find({
-                family: family._id
-            });
-
-            const { totalArrears } = calculateFamilyArrears(family, payments);
-
-            const amount =
-                (months?.length || 1) * Number(family.monthlyAmount || 0);
-
-            const message = `Payment Receipt
-
-Family ID: ${family.familyId}
-Name: ${family.headTitle ? family.headTitle + " " : ""}${family.headName}
-
-Paid For: ${paidFor}
-
-Amount: Rs.${amount.toLocaleString()}
-Total Arrears: Rs.${totalArrears.toLocaleString()}
-
-Jazakallah Khair.`;
-
-            await sendSMS(phone, message);
-
-            await logActivity({
-                req,
-                action: "SMS_PAYMENT_RECEIPT",
-                category: "SMS",
-                targetFamily: family,
-                amount,
-                message: `${req.user?.name || "Admin"} printed receipt & sent SMS to Family ${family.familyId} (${family.headName}) for ${paidFor}`,
-                details: { phone, paidFor, months, year }
-            });
-        }
+        const { months, year, sessionItems } = req.body;
+        const actorUser = req.user;
+        const reqHeaders = req.headers;
 
         res.json({
-            message: "Receipt printed & SMS sent",
+            message: "Receipt printed & SMS queued",
             payment
         });
 
+        if (payment.family && payment.family.phone) {
+            dispatchPaymentSMSAndLog({
+                actorUser,
+                reqHeaders,
+                payment,
+                family: payment.family,
+                months,
+                year,
+                sessionItems,
+                action: "SMS_PAYMENT_RECEIPT",
+                logVerb: "printed receipt & sent SMS to"
+            }).catch((err) => {
+                console.error("BACKGROUND PRINT SMS ERROR:", err.message);
+            });
+        }
     } catch (error) {
         res.status(500).json({ message: error.message });
     }
@@ -617,75 +744,46 @@ exports.getPaymentSummary = async (req, res) => {
 // ================================
 exports.sendPaymentSMS = async (req, res) => {
     try {
-        const payment = await Payment.findById(req.params.id);
+        const payment = await Payment.findById(req.params.id)
+            .populate("family")
+            .lean();
 
         if (!payment) {
             return res.status(404).json({ message: "Payment not found" });
         }
 
-        const family = await Family.findById(payment.family);
-
+        const family = payment.family;
         if (!family || !family.phone) {
             return res.status(400).json({ message: "Family phone not found" });
         }
 
-        const phone = "94" + family.phone.replace(/^0/, "");
-
-        const { months, year } = req.body;
-
-        const monthNames = [
-            "Jan","Feb","Mar","Apr","May","Jun",
-            "Jul","Aug","Sep","Oct","Nov","Dec"
-        ];
-
-        let paidFor = "N/A";
-
-        if (months && months.length > 0) {
-            const uniqueMonths = [...new Set(months)].sort((a, b) => a - b);
-
-            paidFor = uniqueMonths
-                .map(m => `${monthNames[m - 1]} ${year}`)
-                .join(", ");
+        const cleanPhone = formatSriLankanPhone(family.phone);
+        if (!cleanPhone.startsWith("94") || cleanPhone.length !== 11) {
+            return res.status(400).json({ message: "Invalid family phone number format" });
         }
 
-        const payments = await Payment.find({
-            family: family._id
-        });
-
-        const { totalArrears } = calculateFamilyArrears(family, payments);
-
-        const amount =
-            (months?.length || 1) * Number(family.monthlyAmount || 0);
-
-        const message = `Payment Receipt
-
-Family ID: ${family.familyId}
-Name: ${family.headTitle ? family.headTitle + " " : ""}${family.headName}
-
-Paid For: ${paidFor}
-
-Amount: Rs.${amount.toLocaleString()}
-Total Arrears: Rs.${totalArrears.toLocaleString()}
-
-Jazakallah Khair.`;
-
-        await sendSMS(phone, message);
-
-        await logActivity({
-            req,
-            action: "SMS_PAYMENT",
-            category: "SMS",
-            targetFamily: family,
-            amount,
-            message: `${req.user?.name || "Admin"} sent payment SMS to Family ${family.familyId} (${family.headName}) for ${paidFor}`,
-            details: { phone, paidFor, months, year }
-        });
+        const { months, year, sessionItems } = req.body;
+        const actorUser = req.user;
+        const reqHeaders = req.headers;
 
         res.json({
             success: true,
-            message: "SMS sent successfully"
+            message: "SMS receipt sent successfully"
         });
 
+        dispatchPaymentSMSAndLog({
+            actorUser,
+            reqHeaders,
+            payment,
+            family,
+            months,
+            year,
+            sessionItems,
+            action: "SMS_PAYMENT",
+            logVerb: "sent payment SMS to"
+        }).catch((err) => {
+            console.error("BACKGROUND SEND PAYMENT SMS ERROR:", err.message);
+        });
     } catch (error) {
         console.error("SEND PAYMENT SMS ERROR:", error);
         res.status(500).json({
@@ -705,6 +803,13 @@ exports.deletePayment = async (req, res) => {
         const payment = await Payment.findByIdAndDelete(req.params.id)
             .populate("family")
             .lean();
+
+        if (payment) {
+            const cashbookDeltas = new Map();
+            accumulateDateDelta(cashbookDeltas, payment.paidDate, -Number(payment.amount || 0));
+            await applyCashbookPaymentDeltas(cashbookDeltas);
+        }
+        invalidateTotalArrearsCache();
 
         let summary;
         if (includeSummary && payment?.family?._id) {
@@ -743,39 +848,45 @@ exports.deletePayment = async (req, res) => {
 // ================================
 exports.getTotalArrearsAllFamilies = async (req, res) => {
     try {
-        const START_YEAR = 2020;
-        const START_MONTH = 1;
-
         const now = new Date();
-        const currentYear = now.getFullYear();
-        const currentMonth = now.getMonth() + 1;
-
-        const totalMonths =
-            (currentYear - START_YEAR) * 12 +
-            (currentMonth - START_MONTH + 1);
+        if (totalArrearsCache.value !== null && totalArrearsCache.expiresAt > now.getTime()) {
+            return res.json({ totalArrears: totalArrearsCache.value });
+        }
 
         const [families, paidAgg] = await Promise.all([
-            Family.find().select("_id monthlyAmount manualArrears").lean(),
+            Family.find()
+                .select("_id monthlyAmount previousMonthlyAmount monthlyAmountEffectiveYear manualArrears")
+                .lean(),
             Payment.aggregate([
                 { $match: { year: { $gte: START_YEAR }, amount: { $gt: 0 } } },
                 { $group: { _id: { family: "$family", year: "$year", month: "$month" } } },
-                { $group: { _id: "$_id.family", paidMonthsCount: { $sum: 1 } } }
+                { $group: { _id: { family: "$_id.family", year: "$_id.year" }, count: { $sum: 1 } } }
             ])
         ]);
 
-        const paidMap = new Map(paidAgg.map((row) => [String(row._id), row.paidMonthsCount]));
-        const toNum = (val) => {
-            const n = Number(val);
-            return Number.isFinite(n) ? n : 0;
-        };
+        const statsByFamily = new Map();
+        for (const row of paidAgg) {
+            const famKey = String(row._id.family);
+            const yearNum = Number(row._id.year);
+            const cnt = Number(row.count || 0);
+            if (!statsByFamily.has(famKey)) {
+                statsByFamily.set(famKey, { paidMonthsCount: 0, paidCountByYear: new Map() });
+            }
+            const entry = statsByFamily.get(famKey);
+            entry.paidMonthsCount += cnt;
+            entry.paidCountByYear.set(yearNum, (entry.paidCountByYear.get(yearNum) || 0) + cnt);
+        }
 
         let totalArrears = 0;
         for (const fam of families) {
-            const paidMonthsCount = paidMap.get(String(fam._id)) || 0;
-            const unpaidMonths = Math.max(totalMonths - paidMonthsCount, 0);
-            const arrearsAfter2020 = unpaidMonths * toNum(fam.monthlyAmount);
-            totalArrears += arrearsAfter2020 + toNum(fam.manualArrears);
+            const stats = statsByFamily.get(String(fam._id));
+            totalArrears += calculateArrearsFromPaidCounts(fam, stats, now).totalArrears;
         }
+
+        totalArrearsCache = {
+            value: totalArrears,
+            expiresAt: now.getTime() + TOTAL_ARREARS_CACHE_TTL_MS
+        };
 
         res.json({ totalArrears });
 

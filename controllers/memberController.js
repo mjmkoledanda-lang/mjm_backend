@@ -1,6 +1,7 @@
 const Member = require("../models/Member");
 const Family = require("../models/Family");
 const { logActivity, computeChanges } = require("../utils/activityLogger");
+const { invalidateFamilySearchCache } = require("./familyController");
 
 // ==================================
 // CREATE MEMBER
@@ -61,6 +62,7 @@ exports.createMember = async (req, res) => {
         });
 
         await member.save();
+        invalidateFamilySearchCache();
 
         await logActivity({
             req,
@@ -179,6 +181,7 @@ exports.updateMember = async (req, res) => {
             updateData,
             { new: true, runValidators: true }
         );
+        invalidateFamilySearchCache();
 
         const familyDoc = await Family.findById(member.family).lean();
         const changes = computeChanges(existingMember, updateData, {
@@ -227,6 +230,7 @@ exports.deleteMember = async (req, res) => {
                 message: "Member not found"
             });
         }
+        invalidateFamilySearchCache();
 
         const familyDoc = await Family.findById(deleted.family).lean();
         await logActivity({

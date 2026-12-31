@@ -1,10 +1,31 @@
 const { describe, it, beforeEach } = require("node:test");
 const assert = require("node:assert/strict");
 const mongoose = require("mongoose");
+const {
+    calculateFamilyArrears,
+    getMonthlyAmountForYear
+} = require("../utils/arrearsHelper");
 
 const Payment = require("../models/Payment");
 const Family = require("../models/Family");
 const ActivityLog = require("../models/ActivityLog");
+
+const smsCalls = [];
+let smsDelayMs = 0;
+const sendSMSPath = require.resolve("../utils/sendSMS");
+require.cache[sendSMSPath] = {
+    id: sendSMSPath,
+    filename: sendSMSPath,
+    loaded: true,
+    exports: async (to, message) => {
+        smsCalls.push({ to, message });
+        if (smsDelayMs > 0) {
+            await new Promise((resolve) => setTimeout(resolve, smsDelayMs));
+        }
+        return { status: "success" };
+    }
+};
+
 const paymentController = require("../controllers/paymentController");
 
 let seq = 1;
@@ -158,6 +179,17 @@ function setupPaymentStore() {
         return { modifiedCount: ops.length };
     };
 
+    Payment.findById = (id) =>
+        makeQuery(async () => store.payments.find((p) => String(p._id) === String(id)) || null, store);
+
+    Payment.findByIdAndUpdate = (id, update = {}) =>
+        makeQuery(async () => {
+            const target = store.payments.find((p) => String(p._id) === String(id));
+            if (!target) return null;
+            if (update.$set) Object.assign(target, update.$set);
+            return { ...target };
+        }, store);
+
     Payment.findByIdAndDelete = (id) =>
         makeQuery(async () => {
             const idx = store.payments.findIndex((p) => String(p._id) === String(id));
@@ -180,14 +212,16 @@ function setupPaymentStore() {
         const grouped = new Map();
         for (const p of store.payments) {
             if (Number(p.year) >= 2020 && Number(p.amount) > 0) {
-                const famKey = String(p.family);
-                if (!grouped.has(famKey)) grouped.set(famKey, new Set());
-                grouped.get(famKey).add(`${p.year}_${p.month}`);
+                const key = `${p.family}::${p.year}`;
+                if (!grouped.has(key)) {
+                    grouped.set(key, { family: String(p.family), year: Number(p.year), months: new Set() });
+                }
+                grouped.get(key).months.add(Number(p.month));
             }
         }
-        return Array.from(grouped.entries()).map(([famId, set]) => ({
-            _id: famId,
-            paidMonthsCount: set.size
+        return Array.from(grouped.values()).map((entry) => ({
+            _id: { family: entry.family, year: entry.year },
+            count: entry.months.size
         }));
     };
 
@@ -229,6 +263,9 @@ describe("Fast Payment Marking & Summary Controller", () => {
     let familyA;
 
     beforeEach(() => {
+        smsCalls.length = 0;
+        smsDelayMs = 0;
+        paymentController.invalidateTotalArrearsCache();
         store = setupPaymentStore();
         familyA = {
             _id: new mongoose.Types.ObjectId().toString(),
@@ -379,5 +416,116 @@ describe("Fast Payment Marking & Summary Controller", () => {
         const expectedA = Math.max(0, totalMonths - 1) * 500 + 1000;
         const expectedB = totalMonths * 300 + 500;
         assert.equal(res.body.totalArrears, expectedA + expectedB);
+    });
+
+    it("6. Charges Rs. 200 for 2020-2026 and Rs. 300 from Jan 2027 in arrears & bulk marking", async () => {
+        const tieredFamily = {
+            _id: new mongoose.Types.ObjectId().toString(),
+            familyId: "F200",
+            headName: "Tiered Family",
+            monthlyAmount: 300,
+            previousMonthlyAmount: 200,
+            monthlyAmountEffectiveYear: 2027,
+            manualArrears: 0
+        };
+        store.families.push(tieredFamily);
+
+        assert.equal(getMonthlyAmountForYear(tieredFamily, 2026), 200);
+        assert.equal(getMonthlyAmountForYear(tieredFamily, 2027), 300);
+
+        // Seed 2020..2025 (72 months) paid; leave 2026 unpaid
+        for (let y = 2020; y <= 2025; y++) {
+            for (let m = 1; m <= 12; m++) {
+                store.payments.push({
+                    _id: oid(),
+                    family: tieredFamily._id,
+                    year: y,
+                    month: m,
+                    amount: 200,
+                    paidDate: new Date("2025-12-20T00:00:00Z")
+                });
+            }
+        }
+
+        // As of 2026-12-31: 12 unpaid months in 2026 * Rs. 200 = Rs. 2,400
+        const dec2026Arrears = calculateFamilyArrears(
+            tieredFamily,
+            store.payments,
+            new Date("2026-12-31T10:00:00Z")
+        );
+        assert.equal(dec2026Arrears.unpaidMonths, 12);
+        assert.equal(dec2026Arrears.arrearsAfter2020, 2400);
+
+        // As of 2027-03-15: 12 unpaid months in 2026 (Rs. 200) + 3 unpaid months in 2027 (Rs. 300) = Rs. 3,300
+        const mar2027Arrears = calculateFamilyArrears(
+            tieredFamily,
+            store.payments,
+            new Date("2027-03-15T10:00:00Z")
+        );
+        assert.equal(mar2027Arrears.unpaidMonths, 15);
+        assert.equal(mar2027Arrears.arrearsAfter2020, 12 * 200 + 3 * 300);
+
+        // Mark up to Feb 2027: 2026 gets amount=200, 2027 gets amount=300
+        const bulkRes = await invoke(paymentController.markBulkPayments, {
+            body: {
+                family: tieredFamily._id,
+                upToYear: 2027,
+                upToMonth: 2,
+                includeSummary: true
+            }
+        });
+        assert.equal(bulkRes.statusCode, 200);
+        assert.equal(bulkRes.body.payments.length, 14);
+        const p2026 = bulkRes.body.payments.filter((p) => p.year === 2026);
+        const p2027 = bulkRes.body.payments.filter((p) => p.year === 2027);
+        assert.equal(p2026.length, 12);
+        assert.equal(p2027.length, 2);
+        assert.ok(p2026.every((p) => p.amount === 200));
+        assert.ok(p2027.every((p) => p.amount === 300));
+    });
+
+    it("7. markReceiptPrinted and sendPaymentSMS respond immediately without waiting for slow SMS gateway", async () => {
+        familyA.phone = "0771234567";
+        const payDoc = {
+            _id: oid(),
+            family: familyA._id,
+            year: 2027,
+            month: 1,
+            amount: 500,
+            paidDate: new Date("2027-01-02T00:00:00Z"),
+            receiptPrinted: false
+        };
+        store.payments.push(payDoc);
+
+        // Simulate slow 300ms Notify.lk gateway
+        smsDelayMs = 300;
+
+        const t0 = Date.now();
+        const printRes = await invoke(paymentController.markReceiptPrinted, {
+            params: { id: payDoc._id },
+            body: { months: [1], year: 2027 }
+        });
+        const printElapsed = Date.now() - t0;
+
+        assert.equal(printRes.statusCode, 200);
+        assert.equal(printRes.body.payment.receiptPrinted, true);
+        assert.ok(printElapsed < 150, `Expected fast print response, took ${printElapsed}ms`);
+
+        const t1 = Date.now();
+        const smsRes = await invoke(paymentController.sendPaymentSMS, {
+            params: { id: payDoc._id },
+            body: { months: [1], year: 2027 }
+        });
+        const smsElapsed = Date.now() - t1;
+
+        assert.equal(smsRes.statusCode, 200);
+        assert.equal(smsRes.body.success, true);
+        assert.ok(smsElapsed < 150, `Expected fast SMS response, took ${smsElapsed}ms`);
+
+        // Wait for background SMS dispatches to complete before test ends
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        assert.equal(smsCalls.length, 2);
+        assert.equal(smsCalls[0].to, "94771234567");
+        assert.equal(smsCalls[1].to, "94771234567");
     });
 });

@@ -7,6 +7,7 @@ const { sendContactEmail } = require("../controllers/contactController");
 const { getQRByNIC } = require("../controllers/publicController");
 const { getPublicAds } = require("../controllers/adController");
 const { getMonthlyReport } = require("../controllers/reportController");
+const { calculateFamilyArrears, getMonthlyAmountForYear } = require("../utils/arrearsHelper");
 
 // ===============================
 // TV DISPLAY & PUBLIC REPORTS
@@ -33,7 +34,10 @@ router.get("/summary/:familyCode/:year", async (req, res) => {
             return res.status(404).json({ message: "Invalid Family ID" });
         }
 
-        const monthlyAmount = parseFloat(family.monthlyAmount) || 0;
+        const now = new Date();
+        const currentYear = now.getFullYear();
+        const currentMonth = now.getMonth() + 1;
+        const selectedYearNum = Number(year) || currentYear;
 
         const allPayments = await Payment.find({
             family: family._id
@@ -55,28 +59,11 @@ router.get("/summary/:familyCode/:year", async (req, res) => {
             });
         });
 
-        const currentYear = new Date().getFullYear();
-        const currentMonth = new Date().getMonth() + 1;
-
-        let totalArrearsAllYears = 0;
-        let totalUnpaidMonthsAllYears = 0;
-
-        for (let y = 2020; y <= currentYear; y++) {
-            const paidMonthsSet = paymentsByYear[y] || new Set();
-
-            const totalMonths =
-                y === currentYear ? currentMonth : 12;
-
-            const unpaid = Math.max(
-                0,
-                totalMonths - paidMonthsSet.size
-            );
-
-            totalUnpaidMonthsAllYears += unpaid;
-            totalArrearsAllYears += unpaid * monthlyAmount;
-        }
-
-        totalArrearsAllYears += Number(family.manualArrears || 0);
+        const {
+            totalArrears: totalArrearsAllYears,
+            unpaidMonths: totalUnpaidMonthsAllYears,
+            monthlyAmount: activeMonthlyAmount
+        } = calculateFamilyArrears(family, allPayments, now);
 
         let lastPaid = null;
 
@@ -95,17 +82,17 @@ router.get("/summary/:familyCode/:year", async (req, res) => {
             }, null);
         }
 
-        const paidMonthsSet = paymentsByYear[Number(year)] || new Set();
+        const paidMonthsSet = paymentsByYear[selectedYearNum] || new Set();
 
         const totalMonths =
-            Number(year) === currentYear ? currentMonth : 12;
+            selectedYearNum === currentYear ? currentMonth : 12;
 
         const unpaidMonths = Math.max(
             0,
             totalMonths - paidMonthsSet.size
         );
 
-        const arrears = unpaidMonths * monthlyAmount;
+        const arrears = unpaidMonths * getMonthlyAmountForYear(family, selectedYearNum);
 
         res.json({
             headTitle: family.headTitle,
@@ -113,7 +100,7 @@ router.get("/summary/:familyCode/:year", async (req, res) => {
             familyId: family.familyId,
             nic: family.nic,
             phone: family.phone || "",
-            monthlyAmount,
+            monthlyAmount: activeMonthlyAmount,
 
             paidMonths: [...paidMonthsSet],
             unpaidMonths,
