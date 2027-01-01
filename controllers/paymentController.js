@@ -843,6 +843,32 @@ exports.deletePayment = async (req, res) => {
 };
 
 
+const MIN_UNPAID_MONTHS_FOR_ARREARS_SMS = 3;
+
+async function fetchPaidStatsByFamily() {
+    const paidAgg = await Payment.aggregate([
+        { $match: { year: { $gte: START_YEAR }, amount: { $gt: 0 } } },
+        { $group: { _id: { family: "$family", year: "$year", month: "$month" } } },
+        { $group: { _id: { family: "$_id.family", year: "$_id.year" }, count: { $sum: 1 } } }
+    ]);
+
+    const statsByFamily = new Map();
+    for (const row of paidAgg) {
+        const famKey = String(row._id.family);
+        const yearNum = Number(row._id.year);
+        const cnt = Number(row.count || 0);
+        if (!statsByFamily.has(famKey)) {
+            statsByFamily.set(famKey, { paidMonthsCount: 0, paidCountByYear: new Map() });
+        }
+        const entry = statsByFamily.get(famKey);
+        entry.paidMonthsCount += cnt;
+        entry.paidCountByYear.set(yearNum, (entry.paidCountByYear.get(yearNum) || 0) + cnt);
+    }
+
+    return statsByFamily;
+}
+
+
 // ================================
 // TOTAL ARREARS OF ALL FAMILIES
 // ================================
@@ -853,29 +879,12 @@ exports.getTotalArrearsAllFamilies = async (req, res) => {
             return res.json({ totalArrears: totalArrearsCache.value });
         }
 
-        const [families, paidAgg] = await Promise.all([
+        const [families, statsByFamily] = await Promise.all([
             Family.find()
                 .select("_id monthlyAmount previousMonthlyAmount monthlyAmountEffectiveYear manualArrears")
                 .lean(),
-            Payment.aggregate([
-                { $match: { year: { $gte: START_YEAR }, amount: { $gt: 0 } } },
-                { $group: { _id: { family: "$family", year: "$year", month: "$month" } } },
-                { $group: { _id: { family: "$_id.family", year: "$_id.year" }, count: { $sum: 1 } } }
-            ])
+            fetchPaidStatsByFamily()
         ]);
-
-        const statsByFamily = new Map();
-        for (const row of paidAgg) {
-            const famKey = String(row._id.family);
-            const yearNum = Number(row._id.year);
-            const cnt = Number(row.count || 0);
-            if (!statsByFamily.has(famKey)) {
-                statsByFamily.set(famKey, { paidMonthsCount: 0, paidCountByYear: new Map() });
-            }
-            const entry = statsByFamily.get(famKey);
-            entry.paidMonthsCount += cnt;
-            entry.paidCountByYear.set(yearNum, (entry.paidCountByYear.get(yearNum) || 0) + cnt);
-        }
 
         let totalArrears = 0;
         for (const fam of families) {
@@ -899,19 +908,14 @@ exports.getTotalArrearsAllFamilies = async (req, res) => {
 
 exports.sendAllArrearsSMS = async (req, res) => {
     try {
-
-        const START_YEAR = 2020;
-        const START_MONTH = 1;
-
         const now = new Date();
-        const currentYear = now.getFullYear();
-        const currentMonth = now.getMonth() + 1;
 
-        const totalMonths =
-            (currentYear - START_YEAR) * 12 +
-            (currentMonth - START_MONTH + 1);
-
-        const families = await Family.find();
+        const [families, statsByFamily] = await Promise.all([
+            Family.find()
+                .select("_id familyId headName phone monthlyAmount previousMonthlyAmount monthlyAmountEffectiveYear manualArrears")
+                .lean(),
+            fetchPaidStatsByFamily()
+        ]);
 
         let totalFamilies = 0;
         let sent = 0;
@@ -919,18 +923,18 @@ exports.sendAllArrearsSMS = async (req, res) => {
         let failed = 0;
 
         for (const family of families) {
-
             totalFamilies++;
 
             try {
+                const stats = statsByFamily.get(String(family._id));
+                const { totalArrears, unpaidMonths } = calculateArrearsFromPaidCounts(
+                    family,
+                    stats,
+                    now
+                );
 
-                const payments = await Payment.find({
-                    family: family._id
-                });
-
-                const { totalArrears } = calculateFamilyArrears(family, payments, now);
-
-                if (totalArrears <= 0) {
+                // Only send arrears reminders when a family has strictly more than 3 unpaid months
+                if (unpaidMonths <= MIN_UNPAID_MONTHS_FOR_ARREARS_SMS || totalArrears <= 0) {
                     skipped++;
                     continue;
                 }
@@ -965,7 +969,7 @@ Jazakallah Khair.`;
                     targetFamily: family,
                     amount: totalArrears,
                     message: `${req.user?.name || "Admin"} sent arrears SMS to Family ${family.familyId} (${family.headName}) — Rs. ${totalArrears.toLocaleString()}`,
-                    details: { phone, totalArrears }
+                    details: { phone, totalArrears, unpaidMonths }
                 });
 
                 sent++;
@@ -986,8 +990,14 @@ Jazakallah Khair.`;
             req,
             action: "SMS_BULK_ARREARS",
             category: "SMS",
-            message: `${req.user?.name || "Admin"} sent bulk arrears SMS (${sent} sent, ${skipped} skipped, ${failed} failed)`,
-            details: { totalFamilies, sent, skipped, failed }
+            message: `${req.user?.name || "Admin"} sent bulk arrears SMS (>3 unpaid months: ${sent} sent, ${skipped} skipped, ${failed} failed)`,
+            details: {
+                totalFamilies,
+                sent,
+                skipped,
+                failed,
+                minUnpaidMonthsExclusive: MIN_UNPAID_MONTHS_FOR_ARREARS_SMS
+            }
         });
 
         res.json({

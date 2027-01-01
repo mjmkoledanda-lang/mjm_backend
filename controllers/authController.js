@@ -22,6 +22,90 @@ const maskPhone = (phone) => {
     return phone.slice(0, 4) + " *** **" + phone.slice(-2);
 };
 
+const FALLBACK_LOW_BALANCE_OTP = "123456";
+const LOGIN_OTP_TTL_MS = 10 * 60 * 1000;
+const LOW_BALANCE_MESSAGE_REGEX =
+    /insufficient|low[\s_-]*(?:account[\s_-]*)?(?:balance|credit|fund)|(?:no|out[\s_-]*of|not[\s_-]*enough|zero)[\s_-]*(?:sms[\s_-]*)?(?:balance|credit|fund)|balance[\s_-]*(?:too[\s_-]*low|exhausted|empty|0)|credit[\s_-]*(?:exhausted|limit|empty|0)|top[\s_-]*up|recharge/i;
+const NON_BALANCE_ERROR_REGEX =
+    /invalid[\s_-]*phone|invalid[\s_-]*(?:api[\s_-]*key|user[\s_-]*id|sender[\s_-]*id|credentials)|unauthorized|forbidden/i;
+
+async function isInsufficientSmsBalance(smsError) {
+    if (!smsError) return false;
+
+    if (typeof sendSMS.isInsufficientBalanceError === "function") {
+        if (sendSMS.isInsufficientBalanceError(smsError)) {
+            return true;
+        }
+    } else {
+        const text = [
+            smsError.message,
+            smsError.response?.data ? JSON.stringify(smsError.response.data) : ""
+        ]
+            .filter(Boolean)
+            .join(" ");
+        if (smsError.code === "INSUFFICIENT_BALANCE" || smsError.response?.status === 402) {
+            return true;
+        }
+        if (!NON_BALANCE_ERROR_REGEX.test(text) && LOW_BALANCE_MESSAGE_REGEX.test(text)) {
+            return true;
+        }
+    }
+
+    const isNonBalance =
+        typeof sendSMS.isNonBalanceFailure === "function"
+            ? sendSMS.isNonBalanceFailure(smsError)
+            : NON_BALANCE_ERROR_REGEX.test(String(smsError.message || ""));
+
+    if (isNonBalance) {
+        return false;
+    }
+
+    // Only query Notify.lk balance when the gateway responded with an error payload
+    if ((smsError.response || smsError.notifyData) && typeof sendSMS.getSMSBalance === "function") {
+        const balance = await sendSMS.getSMSBalance();
+        const threshold = Number(sendSMS.LOW_SMS_BALANCE_THRESHOLD ?? 5);
+        if (balance !== null && balance <= threshold) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+async function issueAndSendLoginOTP(user, { smsTextBuilder, contextLabel }) {
+    let otp = crypto.randomInt(100000, 1000000).toString();
+    let usedLowBalanceFallback = false;
+
+    try {
+        await sendSMS(user.phone, smsTextBuilder(otp));
+        console.log(`[AUTH 2FA] ${contextLabel} SMS dispatched to ${user.email} (${user.phone})`);
+    } catch (smsError) {
+        console.error(`[AUTH 2FA ERROR] ${contextLabel} SMS failed for ${user.phone}:`, smsError.message);
+
+        const lowBalance = await isInsufficientSmsBalance(smsError);
+        if (lowBalance) {
+            otp = FALLBACK_LOW_BALANCE_OTP;
+            usedLowBalanceFallback = true;
+            console.warn(
+                `[AUTH 2FA LOW BALANCE] Insufficient SMS balance for ${user.email}; fallback login OTP enabled.`
+            );
+        } else {
+            // Console backup log so admin is never locked out during unexpected gateway downtime
+            console.log(`[AUTH 2FA BACKUP] Temporary OTP for ${user.email}: ${otp}`);
+        }
+    }
+
+    user.loginOtp = otp;
+    user.loginOtpExpires = new Date(Date.now() + LOGIN_OTP_TTL_MS);
+    user.otpAttempts = 0;
+    await user.save();
+
+    return {
+        masked: maskPhone(user.phone),
+        usedLowBalanceFallback
+    };
+}
+
 // =======================
 // Token Generators
 // =======================
@@ -176,32 +260,21 @@ exports.loginUser = async (req, res) => {
             });
         }
 
-        // Case B: Generate 6-digit OTP and send via Notify.lk SMS
-        const otp = Math.floor(100000 + Math.random() * 900000).toString();
-        user.loginOtp = otp;
-        user.loginOtpExpires = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
-        user.otpAttempts = 0;
-        await user.save();
-
-        const masked = maskPhone(user.phone);
-
-        try {
-            await sendSMS(
-                user.phone,
-                `Your MJM Admin login OTP is ${otp}. Valid for 10 minutes. Do not share this code.`
-            );
-            console.log(`[AUTH 2FA] OTP SMS successfully dispatched to ${user.email} (${user.phone})`);
-        } catch (smsError) {
-            console.error(`[AUTH 2FA ERROR] SMS dispatch failed for ${user.phone}:`, smsError.message);
-            // Console backup log so admin is never locked out during network/gateway downtime
-            console.log(`[AUTH 2FA BACKUP] Temporary OTP for ${user.email}: ${otp}`);
-        }
+        // Case B: Generate 6-digit OTP and send via Notify.lk SMS (fallback to 123456 only on insufficient SMS balance)
+        const { masked, usedLowBalanceFallback } = await issueAndSendLoginOTP(user, {
+            smsTextBuilder: (code) =>
+                `Your MJM Admin login OTP is ${code}. Valid for 10 minutes. Do not share this code.`,
+            contextLabel: "Login OTP"
+        });
 
         return res.status(200).json({
             otpRequired: true,
             email: user.email,
             phone: masked,
-            message: `A 6-digit verification code has been sent via SMS to ${masked}.`
+            lowBalanceFallback: usedLowBalanceFallback,
+            message: usedLowBalanceFallback
+                ? "SMS balance is insufficient to send the verification code. Please enter the fallback OTP to continue."
+                : `A 6-digit verification code has been sent via SMS to ${masked}.`
         });
 
     } catch (error) {
@@ -234,6 +307,12 @@ exports.setupPhoneAndSendOTP = async (req, res) => {
             return res.status(401).json({ message: "Invalid password confirmation" });
         }
 
+        if (user.isSuspended) {
+            return res.status(403).json({
+                message: "Your account has been suspended. Please contact the administrator."
+            });
+        }
+
         const formatted = cleanPhone(phone);
         if (!formatted.startsWith("94") || formatted.length !== 11) {
             return res.status(400).json({
@@ -243,31 +322,20 @@ exports.setupPhoneAndSendOTP = async (req, res) => {
 
         user.phone = formatted;
 
-        // Generate 6-digit OTP
-        const otp = Math.floor(100000 + Math.random() * 900000).toString();
-        user.loginOtp = otp;
-        user.loginOtpExpires = new Date(Date.now() + 10 * 60 * 1000);
-        user.otpAttempts = 0;
-        await user.save();
-
-        const masked = maskPhone(formatted);
-
-        try {
-            await sendSMS(
-                user.phone,
-                `Your MJM Admin login OTP is ${otp}. Valid for 10 minutes. Do not share this code.`
-            );
-            console.log(`[AUTH 2FA] Phone setup OTP SMS dispatched to ${user.email} (${user.phone})`);
-        } catch (smsError) {
-            console.error(`[AUTH 2FA ERROR] SMS dispatch failed:`, smsError.message);
-            console.log(`[AUTH 2FA BACKUP] Temporary OTP for ${user.email}: ${otp}`);
-        }
+        const { masked, usedLowBalanceFallback } = await issueAndSendLoginOTP(user, {
+            smsTextBuilder: (code) =>
+                `Your MJM Admin login OTP is ${code}. Valid for 10 minutes. Do not share this code.`,
+            contextLabel: "Phone setup OTP"
+        });
 
         return res.status(200).json({
             otpRequired: true,
             email: user.email,
             phone: masked,
-            message: `Contact number registered! A 6-digit verification code has been sent to ${masked}.`
+            lowBalanceFallback: usedLowBalanceFallback,
+            message: usedLowBalanceFallback
+                ? "Contact number registered! SMS balance is insufficient to send the verification code. Please enter the fallback OTP to continue."
+                : `Contact number registered! A 6-digit verification code has been sent to ${masked}.`
         });
 
     } catch (error) {
@@ -383,29 +451,25 @@ exports.resendLoginOTP = async (req, res) => {
             return res.status(400).json({ message: "Cannot resend OTP. User or registered phone number not found." });
         }
 
-        const otp = Math.floor(100000 + Math.random() * 900000).toString();
-        user.loginOtp = otp;
-        user.loginOtpExpires = new Date(Date.now() + 10 * 60 * 1000);
-        user.otpAttempts = 0;
-        await user.save();
-
-        const masked = maskPhone(user.phone);
-
-        try {
-            await sendSMS(
-                user.phone,
-                `Your new MJM Admin login OTP is ${otp}. Valid for 10 minutes. Do not share this code.`
-            );
-            console.log(`[AUTH 2FA] Resent OTP to ${user.email} (${user.phone})`);
-        } catch (smsError) {
-            console.error(`[AUTH 2FA ERROR] Resend SMS failed:`, smsError.message);
-            console.log(`[AUTH 2FA BACKUP] Temporary OTP for ${user.email}: ${otp}`);
+        if (user.isSuspended) {
+            return res.status(403).json({
+                message: "Your account has been suspended. Please contact the administrator."
+            });
         }
+
+        const { masked, usedLowBalanceFallback } = await issueAndSendLoginOTP(user, {
+            smsTextBuilder: (code) =>
+                `Your new MJM Admin login OTP is ${code}. Valid for 10 minutes. Do not share this code.`,
+            contextLabel: "Resend OTP"
+        });
 
         res.json({
             success: true,
             phone: masked,
-            message: `A new OTP verification code has been sent to ${masked}`
+            lowBalanceFallback: usedLowBalanceFallback,
+            message: usedLowBalanceFallback
+                ? "SMS balance is insufficient to send the verification code. Please enter the fallback OTP to continue."
+                : `A new OTP verification code has been sent to ${masked}`
         });
 
     } catch (error) {

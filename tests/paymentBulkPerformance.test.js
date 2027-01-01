@@ -528,4 +528,108 @@ describe("Fast Payment Marking & Summary Controller", () => {
         assert.equal(smsCalls[0].to, "94771234567");
         assert.equal(smsCalls[1].to, "94771234567");
     });
+
+    it("8. sendAllArrearsSMS sends reminders only to families with strictly more than 3 unpaid months", async () => {
+        const now = new Date();
+        const totalMonths = (now.getFullYear() - 2020) * 12 + (now.getMonth() + 1);
+
+        const seedPaidMonths = (familyId, paidCount, rate = 300) => {
+            for (let i = 0; i < paidCount; i++) {
+                const year = 2020 + Math.floor(i / 12);
+                const month = (i % 12) + 1;
+                store.payments.push({
+                    _id: oid(),
+                    family: familyId,
+                    year,
+                    month,
+                    amount: rate,
+                    paidDate: new Date("2026-12-01T00:00:00Z")
+                });
+            }
+        };
+
+        store.families.length = 0;
+        store.payments.length = 0;
+
+        // 0 unpaid months + manualArrears -> skipped (<= 3 unpaid months)
+        const fam0 = {
+            _id: new mongoose.Types.ObjectId().toString(),
+            familyId: "F100",
+            headName: "Zero Unpaid",
+            phone: "0770000000",
+            monthlyAmount: 300,
+            manualArrears: 500
+        };
+        // 2 unpaid months -> skipped
+        const fam2 = {
+            _id: new mongoose.Types.ObjectId().toString(),
+            familyId: "F102",
+            headName: "Two Unpaid",
+            phone: "0770000002",
+            monthlyAmount: 300,
+            manualArrears: 0
+        };
+        // Exactly 3 unpaid months + manualArrears -> skipped (must be MORE than 3)
+        const fam3 = {
+            _id: new mongoose.Types.ObjectId().toString(),
+            familyId: "F103",
+            headName: "Three Unpaid",
+            phone: "0770000003",
+            monthlyAmount: 300,
+            manualArrears: 1000
+        };
+        // 4 unpaid months -> SENT
+        const fam4 = {
+            _id: new mongoose.Types.ObjectId().toString(),
+            familyId: "F104",
+            headName: "Four Unpaid",
+            phone: "0770000004",
+            monthlyAmount: 300,
+            manualArrears: 0
+        };
+        // 5 unpaid months but missing phone -> failed
+        const fam5NoPhone = {
+            _id: new mongoose.Types.ObjectId().toString(),
+            familyId: "F105",
+            headName: "Five Unpaid No Phone",
+            phone: "",
+            monthlyAmount: 300,
+            manualArrears: 0
+        };
+        // 6 unpaid months but Rs. 0 arrears -> skipped
+        const famZeroArrears = {
+            _id: new mongoose.Types.ObjectId().toString(),
+            familyId: "F106",
+            headName: "Exempt Family",
+            phone: "0770000006",
+            monthlyAmount: 0,
+            manualArrears: 0
+        };
+
+        store.families.push(fam0, fam2, fam3, fam4, fam5NoPhone, famZeroArrears);
+        seedPaidMonths(fam0._id, totalMonths);
+        seedPaidMonths(fam2._id, Math.max(0, totalMonths - 2));
+        seedPaidMonths(fam3._id, Math.max(0, totalMonths - 3));
+        seedPaidMonths(fam4._id, Math.max(0, totalMonths - 4));
+        seedPaidMonths(fam5NoPhone._id, Math.max(0, totalMonths - 5));
+        seedPaidMonths(famZeroArrears._id, Math.max(0, totalMonths - 6));
+
+        const res = await invoke(paymentController.sendAllArrearsSMS, {
+            user: { _id: oid(), name: "Admin", email: "a@mjmk.lk", role: "admin" }
+        });
+
+        assert.equal(res.statusCode, 200);
+        assert.deepEqual(res.body, {
+            success: true,
+            totalFamilies: 6,
+            sent: 1,
+            skipped: 4,
+            failed: 1
+        });
+
+        assert.equal(smsCalls.length, 1);
+        assert.equal(smsCalls[0].to, "94770000004");
+        assert.ok(smsCalls[0].message.includes("Four Unpaid"));
+        assert.ok(smsCalls[0].message.includes("Rs.1,200"));
+    });
 });
